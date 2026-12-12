@@ -29,11 +29,11 @@ jobs:
       - name: Generate WiX manifest
         run: cargo wix init
       - name: Build MSI installer
-        run: cargo wix build
+        run: cargo wix --no-build --nocapture
       - name: Upload MSI artifact
         uses: actions/upload-artifact@v4
         with:
-          name: coding-assistant-windows-msi
+          name: rust-agent-windows-msi
           path: target/wix/*.msi
 
   # ------------------------------------------------------------------
@@ -54,14 +54,14 @@ jobs:
         run: cargo bundle --release
       - name: Create .dmg
         run: |
-          hdiutil create -volname "Coding Assistant" \
-            -srcfolder "target/release/bundle/osx/Coding Assistant.app" \
-            -ov -format UDZO "Coding-Assistant.dmg"
+          hdiutil create -volname "Rust Agent" \
+            -srcfolder "target/release/bundle/osx/Rust Agent.app" \
+            -ov -format UDZO "Rust-Agent.dmg"
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: coding-assistant-macos-dmg
-          path: Coding-Assistant.dmg
+          name: rust-agent-macos-dmg
+          path: Rust-Agent.dmg
 
   # ------------------------------------------------------------------
   # Linux: build the release binary and create a .deb package.
@@ -86,5 +86,5 @@ jobs:
       - name: Upload DEB artifact
         uses: actions/upload-artifact@v4
         with:
-          name: coding-assistant-linux-deb
+          name: rust-agent-linux-deb
           path: target/debian/*.deb

@@ -23,7 +23,7 @@ To build an optimized release binary locally:
 make release          # cargo build --release
 ```
 
-The binary is written to `target/release/coding-assistant`. The release
+The binary is written to `target/release/rust-agent`. The release
 profile uses `lto`, `codegen-units = 1`, `strip`, and `panic = "abort"` for a
 small, fast binary.
 

@@ -1,6 +1,7 @@
 [package]
 name = "rust-agent"
 version = "1.0.0"
+authors = ["Salvatore DI DiO"]
 description = "A Freya-based coding assistant GUI that turns natural-language chat into runnable code in an editor and terminal."
 license = "MIT"
 publish = false
@@ -41,7 +42,7 @@ license-file = ["LICENSE"]
 section = "utility"
 priority = "optional"
 assets = [
-  ["target/release/coding-assistant", "usr/bin/", "755"],
+  ["target/release/rust-agent", "usr/bin/", "755"],
 ]
 
 [dependencies]
