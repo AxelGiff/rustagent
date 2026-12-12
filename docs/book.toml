@@ -1,0 +1,19 @@
+[book]
+title = "RustAgent — Documentation"
+authors = ["Salvatore DI DiO"]
+description = "Documentation utilisateur et développeur de RustAgent, assistant de codage natif en Rust."
+language = "fr"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "coal"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/AxelGiff/rustagent"
+edit-url-template = "https://github.com/AxelGiff/rustagent/edit/main/docs/{path}"
+site-url = "/rustagent/"
+
+[output.html.search]
+enable = true

@@ -60,3 +60,6 @@ plan.md
 SPEC_SYSTEM_PLAN.md
 tasks/SPEC_SYSTEM_PLAN.md
 
+# mdBook generated output
+docs/book/
+
