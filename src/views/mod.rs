@@ -1,6 +1,7 @@
 //! UI components and panel views for RustAgent.
 
 pub mod chat;
+pub mod chat_widgets;
 pub mod command_confirm;
 pub mod diff_viewer;
 pub mod editor;

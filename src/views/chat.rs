@@ -4,6 +4,7 @@ use crate::api;
 use crate::config;
 use crate::file_tree::{self, WorkspaceMentionIndex};
 use crate::types::{Message, Role, extract_spec_payload};
+use crate::views::chat_widgets;
 use crate::views::diff_viewer::{DiffReviewState, changed_files_review_box};
 use crate::views::ui::{self, Tone};
 use freya::prelude::*;
@@ -40,6 +41,9 @@ pub fn chat_panel(
 
     let is_generating_val = *is_generating.read();
     let is_spec_val = *is_spec_mode.read();
+    let expanded_tool_blocks = use_state(std::collections::HashSet::<usize>::new);
+    let expanded_task_blocks = use_state(std::collections::HashSet::<usize>::new);
+    let copied_block_id = use_state(|| None::<String>);
 
     let mut on_send_input = on_send.clone();
     let on_submit_handler = move |text: String| {
@@ -118,7 +122,7 @@ pub fn chat_panel(
                         .width(Size::fill())
                         .padding(16.)
                         .children(
-                            messages.read().iter().map(|msg| {
+                            messages.read().iter().enumerate().map(|(msg_idx, msg)| {
                             let is_user = msg.role == Role::User;
                 let bg_color = if is_user {
                     c.surface_inverse
@@ -163,19 +167,29 @@ pub fn chat_panel(
                     .text_align(text_align)
                     .spacing(10.)
                     .child(if is_user {
-                        SelectableText::new()
-                            .span(msg.content.clone())
-                            .color(text_color)
-                            .into_element()
+                        chat_widgets::render_user_message_content(
+                            msg_idx,
+                            &msg.content,
+                            text_color,
+                            &c,
+                            copied_block_id,
+                        )
                     } else if clean_text.is_empty() && spec_payload.is_none() {
                         label()
                             .text("En attente de réponse...")
                             .color(c.text_placeholder)
                             .into_element()
                     } else if !clean_text.is_empty() {
-                        MarkdownViewer::new(clean_text)
-                            .color(text_color)
-                            .into_element()
+                        render_ai_message_content(
+                            msg_idx,
+                            &clean_text,
+                            text_color,
+                            &c,
+                            &workspace_root,
+                            expanded_tool_blocks,
+                            expanded_task_blocks,
+                            copied_block_id,
+                        )
                     } else {
                         label()
                             .text("Spécifications requises :")
@@ -769,10 +783,16 @@ pub fn chat_panel(
     // Input area with text input and model selector bar
     let _ = (&project_name, &current_file_display);
     let mut ctx_input = input_value.clone();
+    let prompt_input_height = chat_widgets::compute_chat_input_height(&current_input_text);
+    let input_placeholder = if is_spec_val {
+        "Décrivez une fonctionnalité à spécifier (tapez @ pour cibler)..."
+    } else {
+        "Posez une question ou décrivez une modification (tapez @ pour cibler)..."
+    };
     let input_area = rect()
         .key("chat_input_area")
         .width(Size::fill())
-        .height(Size::px(if has_pinned { 138. } else { 104. }))
+        .height(Size::Inner)
         .background(c.surface_primary)
         .border(Border::new().fill(c.border).width(BorderWidth {
             top: 1.,
@@ -788,21 +808,16 @@ pub fn chat_panel(
             // Row 1: Chat input and send/stop button
             ui::row_fill(8.)
                 .key("chat_input_row_1")
-                .height(Size::px(40.))
+                .height(Size::px(prompt_input_height))
+                .cross_align(Alignment::End)
                 .child(
-                    Input::new(input_value)
-                        .key("main_chat_prompt_input")
-                        .background(c.surface_tertiary)
-                        .focus_background(c.tertiary)
-                        .border_fill(c.border)
-                        .color(c.text_secondary)
-                        .placeholder(if is_spec_val {
-                            "Décrivez une fonctionnalité à spécifier (tapez @ pour cibler)..."
-                        } else {
-                            "Posez une question ou décrivez une modification (tapez @ pour cibler)..."
-                        })
-                        .width(Size::flex(1.))
-                        .on_submit(on_submit_handler),
+                    chat_widgets::AutoGrowChatInput::new(
+                        input_value,
+                        input_placeholder,
+                        on_submit_handler,
+                        c.clone(),
+                    )
+                    .key("main_chat_prompt_input"),
                 )
                 .child(if is_generating_val {
                     let mut stop_row = ui::row(6.).child(stop_button);
@@ -859,6 +874,352 @@ pub fn chat_panel(
         .child(chat_area.key("chat_messages_area"))
         .child(at_mention_popup)
         .child(input_area)
+}
+
+fn shorten_workspace_paths(line: &str, workspace_root: &std::path::Path) -> String {
+    let root_norm = workspace_root.to_string_lossy().replace('\\', "/");
+    let root_trimmed = root_norm.trim_end_matches('/');
+    if root_trimmed.is_empty() {
+        return line.to_string();
+    }
+    let with_slash = format!("{}/", root_trimmed);
+    line.replace(&with_slash, "").replace(root_trimmed, ".")
+}
+
+fn compact_tool_lines(raw_lines: Vec<String>) -> Vec<String> {
+    let mut compacted: Vec<String> = Vec::with_capacity(raw_lines.len());
+    let mut read_run: Vec<String> = Vec::new();
+    let mut last_was_skip = false;
+
+    let flush_reads = |run: &mut Vec<String>, out: &mut Vec<String>| {
+        if run.len() >= 3 {
+            let names: Vec<String> = run
+                .iter()
+                .map(|r| {
+                    let path_part = r
+                        .strip_prefix("⚙️ read_file ")
+                        .unwrap_or(r)
+                        .split(" · ")
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    std::path::Path::new(path_part)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| path_part.to_string())
+                })
+                .collect();
+            let preview = if names.len() > 6 {
+                format!(
+                    "{}, +{} autre(s)",
+                    names[..6].join(", "),
+                    names.len() - 6
+                )
+            } else {
+                names.join(", ")
+            };
+            out.push(format!("📖 Lus ({}) : {}", run.len(), preview));
+        } else {
+            out.extend(run.drain(..));
+        }
+        run.clear();
+    };
+
+    for line in raw_lines {
+        if line.starts_with("⚙️ read_file ") && !line.contains("⏭️") && !line.contains('❌') {
+            last_was_skip = false;
+            read_run.push(line);
+            continue;
+        }
+        flush_reads(&mut read_run, &mut compacted);
+        if line.contains("⏭️") {
+            if last_was_skip {
+                continue;
+            }
+            last_was_skip = true;
+        } else {
+            last_was_skip = false;
+        }
+        compacted.push(line);
+    }
+    flush_reads(&mut read_run, &mut compacted);
+    compacted
+}
+
+/// Renders an AI message body, grouping tool/status log lines behind a collapsible
+/// "Réflexion" toggle button and task checklists behind a collapsible "Plan" toggle
+/// while keeping text selectable.
+#[allow(clippy::too_many_arguments)]
+fn render_ai_message_content(
+    msg_idx: usize,
+    clean_text: &str,
+    text_color: Color,
+    c: &ColorsSheet,
+    workspace_root: &std::path::Path,
+    expanded_tool_blocks: State<std::collections::HashSet<usize>>,
+    expanded_task_blocks: State<std::collections::HashSet<usize>>,
+    copied_block_id: State<Option<String>>,
+) -> Element {
+    let mut raw_tool_lines: Vec<String> = Vec::new();
+    let mut live_status: Option<String> = None;
+    let mut latest_tasks: Vec<(char, String)> = Vec::new();
+    let mut current_tasks: Vec<(char, String)> = Vec::new();
+    let mut in_task_block = false;
+    let mut md_buf = String::new();
+    let mut in_code_block = false;
+    let mut prev_was_blank = false;
+
+    for line in clean_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code_block = !in_code_block;
+        }
+
+        if !in_code_block && trimmed.starts_with("📋 ") {
+            in_task_block = true;
+            current_tasks.clear();
+            continue;
+        }
+
+        if in_task_block {
+            if let Some(rest) = trimmed.strip_prefix("[x] ") {
+                current_tasks.push(('x', rest.to_string()));
+                continue;
+            } else if let Some(rest) = trimmed.strip_prefix("[~] ") {
+                current_tasks.push(('~', rest.to_string()));
+                continue;
+            } else if let Some(rest) = trimmed.strip_prefix("[ ] ") {
+                current_tasks.push((' ', rest.to_string()));
+                continue;
+            } else {
+                in_task_block = false;
+                if !current_tasks.is_empty() {
+                    latest_tasks = std::mem::take(&mut current_tasks);
+                }
+            }
+        }
+
+        let is_transient = !in_code_block
+            && (trimmed.starts_with("⏳ ") || trimmed.starts_with("💭 "));
+        if is_transient {
+            let display = trimmed.replace('`', "").replace('*', "");
+            if !display.is_empty() {
+                live_status = Some(display);
+            }
+            continue;
+        }
+
+        let is_tool_line = !in_code_block
+            && (trimmed.starts_with("⚙️ ")
+                || trimmed.starts_with("📝 ")
+                || trimmed.starts_with("🛡️ ")
+                || trimmed.starts_with("🔎 "));
+
+        if is_tool_line {
+            live_status = None;
+            let cleaned = trimmed.replace('`', "").replace('*', "");
+            let short = shorten_workspace_paths(&cleaned, workspace_root);
+            if !short.is_empty() {
+                raw_tool_lines.push(short);
+            }
+        } else {
+            let is_blank = trimmed.is_empty();
+            if is_blank && (md_buf.is_empty() || prev_was_blank) {
+                continue;
+            }
+            if !md_buf.is_empty() {
+                md_buf.push('\n');
+            }
+            md_buf.push_str(line);
+            prev_was_blank = is_blank;
+        }
+    }
+
+    if !current_tasks.is_empty() {
+        latest_tasks = current_tasks;
+    }
+
+    let mut tool_lines = compact_tool_lines(raw_tool_lines);
+    if let Some(status) = live_status
+        && (md_buf.trim().is_empty() || tool_lines.is_empty())
+    {
+        tool_lines.push(status);
+    }
+
+    let mut elements: Vec<Element> = Vec::new();
+
+    if !tool_lines.is_empty() || !latest_tasks.is_empty() {
+        let is_tools_expanded = expanded_tool_blocks.read().contains(&msg_idx);
+        let is_tasks_expanded = expanded_task_blocks.read().contains(&msg_idx);
+
+        let mut header_row = ui::row(6.).cross_align(Alignment::Center);
+
+        if !tool_lines.is_empty() {
+            let mut expanded_toggle = expanded_tool_blocks;
+            header_row = header_row.child(ui::clickable(
+                rect()
+                    .padding(Gaps::new(4., 8., 4., 8.))
+                    .background(c.surface_primary)
+                    .corner_radius(6.)
+                    .border(Border::new().fill(c.border).width(1.))
+                    .horizontal()
+                    .cross_align(Alignment::Center)
+                    .spacing(6.)
+                    .on_press(move |_| {
+                        let mut set = expanded_toggle.write();
+                        if set.contains(&msg_idx) {
+                            set.remove(&msg_idx);
+                        } else {
+                            set.insert(msg_idx);
+                        }
+                    })
+                    .child(
+                        label()
+                            .text(if is_tools_expanded { "▼" } else { "▶" })
+                            .font_size(9.5)
+                            .color(c.text_placeholder),
+                    )
+                    .child(
+                        label()
+                            .text(format!("Réflexion ({})", tool_lines.len()))
+                            .font_size(11.)
+                            .color(c.text_secondary),
+                    ),
+            ));
+        }
+
+        if !latest_tasks.is_empty() {
+            let done_count = latest_tasks.iter().filter(|(s, _)| *s == 'x').count();
+            let total_count = latest_tasks.len();
+            let all_done = done_count == total_count;
+            let mut expanded_tasks_toggle = expanded_task_blocks;
+            header_row = header_row.child(ui::clickable(
+                rect()
+                    .padding(Gaps::new(4., 8., 4., 8.))
+                    .background(c.surface_primary)
+                    .corner_radius(6.)
+                    .border(Border::new().fill(c.border).width(1.))
+                    .horizontal()
+                    .cross_align(Alignment::Center)
+                    .spacing(6.)
+                    .on_press(move |_| {
+                        let mut set = expanded_tasks_toggle.write();
+                        if set.contains(&msg_idx) {
+                            set.remove(&msg_idx);
+                        } else {
+                            set.insert(msg_idx);
+                        }
+                    })
+                    .child(
+                        label()
+                            .text(if is_tasks_expanded { "▼" } else { "▶" })
+                            .font_size(9.5)
+                            .color(c.text_placeholder),
+                    )
+                    .child(
+                        label()
+                            .text(format!("Plan ({}/{})", done_count, total_count))
+                            .font_size(11.)
+                            .color(if all_done {
+                                Color::from_rgb(34, 197, 94)
+                            } else {
+                                c.text_secondary
+                            }),
+                    ),
+            ));
+        }
+
+        let mut drawer_col = ui::col(6.).width(Size::fill()).child(header_row);
+
+        if !tool_lines.is_empty() && is_tools_expanded {
+            let needs_scroll = tool_lines.len() > 10;
+            let tool_items = tool_lines.into_iter().map(|line| {
+                label()
+                    .text(line)
+                    .font_size(10.5)
+                    .color(c.text_placeholder)
+                    .into_element()
+            });
+            let list_content = ui::col(3.).width(Size::fill()).children(tool_items);
+            let body: Element = if needs_scroll {
+                ScrollView::new()
+                    .width(Size::fill())
+                    .height(Size::px(200.))
+                    .direction(Direction::Vertical)
+                    .show_scrollbar(true)
+                    .child(list_content)
+                    .into_element()
+            } else {
+                list_content.into_element()
+            };
+            drawer_col = drawer_col.child(
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(6., 10., 6., 10.))
+                    .background(c.surface_primary)
+                    .corner_radius(6.)
+                    .border(Border::new().fill(c.border).width(1.))
+                    .child(body),
+            );
+        }
+
+        if !latest_tasks.is_empty() && is_tasks_expanded {
+            let task_items = latest_tasks.into_iter().map(|(status, title)| {
+                let (icon, icon_color, title_color, weight) = match status {
+                    'x' => (
+                        "✓",
+                        Color::from_rgb(34, 197, 94),
+                        c.text_placeholder,
+                        FontWeight::NORMAL,
+                    ),
+                    '~' => ("●", c.primary, c.text_primary, FontWeight::BOLD),
+                    _ => ("○", c.text_placeholder, c.text_secondary, FontWeight::NORMAL),
+                };
+                ui::row(8.)
+                    .cross_align(Alignment::Center)
+                    .child(label().text(icon).font_size(10.5).color(icon_color))
+                    .child(
+                        label()
+                            .text(title)
+                            .font_size(11.)
+                            .font_weight(weight)
+                            .color(title_color),
+                    )
+                    .into_element()
+            });
+            drawer_col = drawer_col.child(
+                rect()
+                    .width(Size::fill())
+                    .padding(Gaps::new(8., 10., 8., 10.))
+                    .background(c.surface_primary)
+                    .corner_radius(6.)
+                    .border(Border::new().fill(c.border).width(1.))
+                    .child(ui::col(5.).width(Size::fill()).children(task_items)),
+            );
+        }
+
+        elements.push(drawer_col.into_element());
+    }
+
+    if !md_buf.trim().is_empty() {
+        elements.push(chat_widgets::render_selectable_markdown(
+            msg_idx,
+            &md_buf,
+            text_color,
+            c,
+            copied_block_id,
+        ));
+    }
+
+    if elements.is_empty() {
+        return label().text("").into_element();
+    }
+
+    ui::col(8.)
+        .width(Size::fill())
+        .children(elements)
+        .into_element()
 }
 
 /// Compact starter row (icon, title, one-line hint) adapting responsively to any panel width.

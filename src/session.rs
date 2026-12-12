@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 
 /// Maximum time to wait for a user decision before denying by default.
-const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// A shell command proposed by the assistant that awaits explicit user approval.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,13 +136,27 @@ impl AgentSession {
         }
         let _ = self.approval_channel.send(Some(pending));
 
-        match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-            Ok(Ok(approved)) => approved,
-            // Timeout or sender dropped: deny and clean up.
-            _ => {
-                self.clear_if_pending(&id).await;
-                false
+        let res = tokio::select! {
+            r = tokio::time::timeout(APPROVAL_TIMEOUT, rx) => {
+                match r {
+                    Ok(Ok(approved)) => Some(approved),
+                    _ => None,
+                }
             }
+            _ = async {
+                loop {
+                    if self.is_cancel_requested() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+            } => None,
+        };
+        if let Some(approved) = res {
+            approved
+        } else {
+            self.clear_if_pending(&id).await;
+            false
         }
     }
 

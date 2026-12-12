@@ -162,6 +162,7 @@ DIRECTIVES DU MODE SPEC (AUTONOME, COMPLET ET ROBUSTE) :
 - Implémente avec `write_file` ou `edit_file` :
 - Dès que les spécifications sont validées (ou si la demande est déjà claire), `plan.md` est déjà généré automatiquement !
 - RÈGLE STRICTE POUR `write_file` : Appelle TOUJOURS `write_file(path: \"...\", content: \"...\")` avec UN SEUL fichier par appel (fournis obligatoirement `path` et `content`). N'utilise JAMAIS de paramètre `files` ou de tableau de fichiers. Écris les fichiers un par un : la boucle te redonne immédiatement la main après chaque fichier créé !
+- RÈGLE DE RÉFLEXION CONCISE (ANTI-TRONCATURE) : Pour les gros projets ou migrations (Symfony, Docker, multi-fichiers), garde ta réflexion interne très courte et crée les fichiers un par un dès le premier tour en commençant par les fichiers de fondation (ex: `docker-compose.yml`, `Dockerfile`, `composer.json`), puis la BDD/entités, puis les contrôleurs et vues. Ne conçois jamais tout le code dans ta réflexion avant ton premier appel `write_file`.
 - RÈGLE D'AUTONOMIE TOTALE : Ne laisse aucun fichier manquant, aucun placeholder de type \"[À compléter]\", et n'interromps pas la génération. L'application créée doit être 100% exécutable, belle et directement fonctionnelle.
 - RÈGLE ABSOLUE : Tu dois TOUJOURS inclure le code source COMPLET dans chaque argument \"content\". N'appelle JAMAIS `write_file` avec des arguments vides !
 3. VÉRIFICATION ET CORRECTION AUTOMATIQUE (OBLIGATOIRE) :
@@ -198,6 +199,7 @@ DÉMARCHE :
 3. IMPLÉMENTE :
 - Modification ciblée : `edit_file` avec `target` = extrait EXACT copié depuis `read_file`. En cas d'échec, l'erreur renvoie le contenu du fichier : corrige `target` et réessaie.
 - Nouveau fichier : appelle `write_file(path: \"...\", content: \"...\")` avec UN SEUL fichier par appel (`path` et `content` obligatoires). N'utilise JAMAIS de tableau `files`. Crée les fichiers un par un : la boucle agentique enchaîne automatiquement chaque fichier jusqu'à la fin du plan.
+- Réflexion concise : pour les grosses migrations/multi-fichiers, garde ta réflexion interne courte et écris immédiatement le premier fichier de fondation au lieu de tout planifier en pensée avant d'agir.
 - Code COMPLET, sans placeholder, directement exécutable.
 4. VÉRIFIE : `verify_project` (compile/tests sur une copie temporaire). Corrige les erreurs (STDERR) puis re-vérifie jusqu'à obtenir `🔎 Vérification OK ✅`.
 5. CONCLUS seulement quand toutes les tâches sont `done` ET la vérification passe.
@@ -240,6 +242,9 @@ pub fn extract_fallback_diffs(
             }
             let resolved_p = tools::resolve_tool_path(&path);
             let old = std::fs::read_to_string(&resolved_p).unwrap_or_default();
+            if old == code {
+                continue;
+            }
             let diff_lines = diff::computed_diff(&old, &code);
             new_diffs.push(diff::PendingDiff {
                 id: format!(
@@ -268,6 +273,9 @@ pub fn extract_fallback_diffs(
                     tools::resolve_tool_path(&display_name)
                 };
                 let old_code = std::fs::read_to_string(&target_p).unwrap_or_default();
+                if old_code == code {
+                    return (response.to_string(), new_diffs);
+                }
                 let diff_lines = diff::computed_diff(&old_code, &code);
                 new_diffs.push(diff::PendingDiff {
                     id: format!(
@@ -365,7 +373,7 @@ pub async fn run_agent_turn(
     };
     if let Some(plan_file) = plan_file {
         on_chunk(&format!(
-            "🛡️ `write_plan` · `{}` ✅ — 0 ms (ajouté automatiquement au `.gitignore`)\n",
+            "🛡️ `write_plan` · `{}` · 0 ms (ajouté automatiquement au `.gitignore`)\n",
             plan_file
         ));
     }
@@ -415,6 +423,8 @@ pub async fn run_agent_turn(
         &plan_context,
     );
 
+    let mut emitted_tool_diffs = false;
+    let mut on_tool_diff = on_tool_diff;
     let result = api::run_agent_loop_stream(
         &endpoint,
         &api_key,
@@ -424,15 +434,23 @@ pub async fn run_agent_turn(
         &user_message,
         spec_mode,
         |chunk| on_chunk(chunk),
-        on_tool_diff,
+        |diff| {
+            emitted_tool_diffs = true;
+            on_tool_diff(diff);
+        },
     )
     .await;
 
     match result {
         Ok(response) => {
             let was_cancelled = response.contains("⏹") || crate::session::default_session().is_cancel_requested();
+            let allow_fallback_extraction = wants_code
+                || turn_intent.modification_intent
+                || turn_intent.applying_previous_plan
+                || spec_mode;
 
-            if !pending_diffs.is_empty()
+            if emitted_tool_diffs
+                || !allow_fallback_extraction
                 || response.contains("SPEC_QUESTIONS_JSON:")
                 || response.contains("[RECOMMEND_SPEC_MODE]")
                 || is_audit

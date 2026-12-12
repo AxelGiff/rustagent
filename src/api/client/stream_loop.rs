@@ -124,10 +124,10 @@ where
     // d'un coup peut dépasser cette limite : le flux est alors coupé (`finish_reason:
     // "length"`) et les arguments de l'outil arrivent tronqués ou vides.
     // Surchargeable sans recompiler via `RUSTAGENT_MAX_TOKENS`.
-    let max_tokens: u32 = std::env::var("RUSTAGENT_MAX_TOKENS")
+    let mut max_tokens: u32 = std::env::var("RUSTAGENT_MAX_TOKENS")
         .ok()
         .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(8192);
+        .unwrap_or(16384);
 
     let mut messages = vec![ChatMessage {
         role: "system".to_string(),
@@ -184,10 +184,13 @@ where
     let mut active_project_dir: Option<String> = None;
     let mut tasks: Vec<Task> = Vec::new();
     let mut continuation_nudges: usize = 0;
+    let mut consecutive_truncations: usize = 0;
+    let mut read_files_cache: std::collections::HashSet<(String, Option<u64>, Option<u64>)> =
+        std::collections::HashSet::new();
 
     // Leave plenty of room for the agent to list directories, search files, and read
     // existing code whether modifying or adding new components (e.g. creating a controller).
-    let editing = intent.modification_intent || intent.audit_intent;
+    let editing = intent.modification_intent || intent.audit_intent || spec_mode;
     // A feature may need many read/edit/verify cycles: keep a generous budget.
     let max_agent_iterations: usize = if editing { 25 } else { 15 };
 
@@ -241,8 +244,10 @@ where
             .map(|t| !t.is_empty())
             .unwrap_or(false);
 
-        // Tronquage des sorties d'outils volumineuses (lecture, commandes) des tours anciens pour ménager la mémoire
-        policy::truncate_old_tool_outputs(&mut messages);
+        // Tronquage des sorties d'outils volumineuses uniquement si le contexte approche la saturation
+        if policy::truncate_old_tool_outputs(&mut messages) {
+            read_files_cache.clear();
+        }
 
         let history_has_tools = messages
             .iter()
@@ -274,9 +279,9 @@ where
                 req_map.insert("tool_choice".to_string(), json!("auto"));
             }
         }
-        let req = Value::Object(req_map);
+        let mut req = Value::Object(req_map);
 
-        // L'envoi de la requête est protégé par un timeout de 60s pour ne jamais bloquer indéfiniment.
+        // L'envoi de la requête est protégé par un timeout de 30s pour ne jamais bloquer indéfiniment.
         let mut attempt: u32 = 0;
         let res = loop {
             if is_cancel_requested() {
@@ -298,7 +303,7 @@ where
                 } => {
                     break None;
                 }
-                res = tokio::time::timeout(Duration::from_secs(60), send_fut) => res,
+                res = tokio::time::timeout(Duration::from_secs(30), send_fut) => res,
             };
             match sent {
                 Ok(Ok(r)) if r.status().is_success() => break Some(r),
@@ -306,11 +311,27 @@ where
                     let status = r.status();
                     let transient = status.as_u16() == 429 || status.is_server_error();
                     if transient && attempt + 1 < MAX_ATTEMPTS {
-                        tokio::time::sleep(backoff_delay(attempt)).await;
                         attempt += 1;
+                        on_chunk(&format!(
+                            "\n⏳ *API Albert lente ou occupée — nouvelle tentative ({}/{})...*\n",
+                            attempt + 1,
+                            MAX_ATTEMPTS
+                        ));
+                        tokio::time::sleep(backoff_delay(attempt - 1)).await;
                         continue;
                     }
                     let err_text = r.text().await.unwrap_or_default();
+                    let err_lower = err_text.to_lowercase();
+                    if status.as_u16() == 400
+                        && max_tokens > 8192
+                        && (err_lower.contains("max_tokens")
+                            || err_lower.contains("maximum")
+                            || err_lower.contains("context"))
+                    {
+                        max_tokens = 8192;
+                        req["max_tokens"] = json!(max_tokens);
+                        continue;
+                    }
                     eprintln!("[RUSTAGENT API ERROR] Status {}: {}", status, err_text);
                     if !created_files.is_empty() {
                         let files_summary = format!(
@@ -342,8 +363,13 @@ where
                 }
                 Ok(Err(e)) => {
                     if attempt + 1 < MAX_ATTEMPTS {
-                        tokio::time::sleep(backoff_delay(attempt)).await;
                         attempt += 1;
+                        on_chunk(&format!(
+                            "\n⏳ *API Albert lente ou occupée — nouvelle tentative ({}/{})...*\n",
+                            attempt + 1,
+                            MAX_ATTEMPTS
+                        ));
+                        tokio::time::sleep(backoff_delay(attempt - 1)).await;
                         continue;
                     }
                     if !created_files.is_empty() {
@@ -369,16 +395,20 @@ where
                     return Err(format!("Erreur réseau: {}", e));
                 }
                 Err(_) => {
-                    if attempt + 1 < MAX_ATTEMPTS {
-                        tokio::time::sleep(backoff_delay(attempt)).await;
+                    if attempt + 1 < 2 {
                         attempt += 1;
+                        on_chunk(&format!(
+                            "\n⏳ *API Albert lente ou occupée — nouvelle tentative ({}/2)...*\n",
+                            attempt + 1
+                        ));
+                        tokio::time::sleep(backoff_delay(attempt - 1)).await;
                         continue;
                     }
                     if !accumulated_content.trim().is_empty() {
                         return Ok(accumulated_content);
                     }
                     return Err(
-                        "Délai d'attente dépassé lors de la connexion à l'API Albert (60s).".to_string()
+                        "Délai d'attente dépassé lors de la connexion à l'API Albert (30s).".to_string()
                     );
                 }
             }
@@ -399,12 +429,12 @@ where
                 return Ok(cancelled_summary(&accumulated_content));
             }
 
-            // Détection de flux inactif (proxy keep-alive sans tokens ou blocage distant > 25s)
-            if last_progress.elapsed() > Duration::from_secs(25) {
+            // Détection de flux inactif (proxy keep-alive sans tokens ou blocage distant > 60s)
+            if last_progress.elapsed() > Duration::from_secs(60) {
                 if !accumulated_content.trim().is_empty() || acc.has_tool_calls() {
                     break 'stream_loop;
                 }
-                return Err("Délai d'attente dépassé : l'API Albert ne répond plus (timeout 25s).".to_string());
+                return Err("Délai d'attente dépassé : l'API Albert ne répond plus (timeout 60s).".to_string());
             }
 
             let next = tokio::select! {
@@ -419,7 +449,7 @@ where
                     accumulated_content.push_str(acc.clean_content());
                     return Ok(cancelled_summary(&accumulated_content));
                 }
-                chunk = tokio::time::timeout(Duration::from_secs(20), stream.next()) => {
+                chunk = tokio::time::timeout(Duration::from_secs(45), stream.next()) => {
                     match chunk {
                         Ok(n) => n,
                         Err(_) => {
@@ -427,7 +457,7 @@ where
                                 break 'stream_loop;
                             }
                             return Err(
-                                "Le modèle n'a rien renvoyé depuis 20 s (timeout du flux).".to_string()
+                                "Le modèle n'a rien renvoyé depuis 45 s (timeout du flux).".to_string()
                             );
                         }
                     }
@@ -475,9 +505,10 @@ where
                     if data == "[DONE]" {
                         break 'stream_loop;
                     }
+                    let prev_activity = acc.activity_count();
                     match acc.process_data(data) {
                         Ok(pieces) => {
-                            if !pieces.is_empty() {
+                            if !pieces.is_empty() || acc.activity_count() > prev_activity {
                                 last_progress = std::time::Instant::now();
                             }
                             for piece in pieces {
@@ -510,18 +541,19 @@ where
         // Raison de fin : `"length"` signale une troncature par `max_tokens`.
         let finish_reason = acc.finish_reason().map(|s| s.to_string());
         let truncated = finish_reason.as_deref() == Some("length");
-        if truncated {
+        let full_content = acc.take_full_content();
+
+        if truncated && acc.has_tool_calls() {
             let notice = format!(
-                "\n\n⚠️ *Réponse tronquée par la limite de sortie ({} tokens) — je découpe le travail en appels plus petits.*\n\n",
+                "\n\n⚠️ *Réponse tronquée à {} tokens — découpage en appels plus petits.*\n\n",
                 max_tokens
             );
             accumulated_content.push_str(&notice);
             on_chunk(&notice);
         }
 
-        let full_content = acc.take_full_content();
-
         if acc.has_tool_calls() {
+            consecutive_truncations = 0;
             let calls_vec = acc.tool_calls(iteration);
 
             if calls_vec.is_empty() {
@@ -602,6 +634,41 @@ where
 
                 tool_executions_count += 1;
                 let mut args = parse_lenient_tool_args(&call.function.arguments);
+
+                // Déduplication des `read_file` : évite de relire et réafficher un fichier déjà lu
+                let read_cache_key = if call.function.name == "read_file" {
+                    let raw_p = args
+                        .get("path")
+                        .or_else(|| args.get("file"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let resolved = crate::tools::resolve_tool_path(raw_p);
+                    let start_l = args.get("start_line").or_else(|| args.get("from_line")).and_then(|v| v.as_u64());
+                    let end_l = args.get("end_line").or_else(|| args.get("to_line")).and_then(|v| v.as_u64());
+                    let key = (resolved.clone(), start_l, end_l);
+                    if !resolved.is_empty() && read_files_cache.contains(&key) {
+                        messages.push(ChatMessage {
+                            role: "tool".to_string(),
+                            content: Some(format!(
+                                "ℹ️ '{}' a déjà été lu avec ces mêmes paramètres. Réfère-toi au contenu déjà présent dans l'historique ci-dessus sans le relire.",
+                                resolved
+                            )),
+                            tool_calls: None,
+                            tool_call_id: Some(call.id.clone()),
+                            name: Some(call.function.name.clone()),
+                        });
+                        continue;
+                    }
+                    Some(key)
+                } else {
+                    if matches!(call.function.name.as_str(), "write_file" | "edit_file")
+                        && let Some(raw_p) = args.get("path").or_else(|| args.get("file")).and_then(|v| v.as_str())
+                    {
+                        let resolved = crate::tools::resolve_tool_path(raw_p);
+                        read_files_cache.retain(|(p, _, _)| p != &resolved);
+                    }
+                    None
+                };
 
                 // `update_tasks` pilote la boucle (plan auto-maintenu de l'agent) :
                 // traité ici plutôt que par l'exécuteur d'outils générique.
@@ -785,6 +852,19 @@ where
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                if call.function.name == "run_command"
+                    && !tool_command.trim().is_empty()
+                    && crate::tools::dangerous_command_reason(&tool_command).is_none()
+                    && !crate::tools::is_pre_approved_command(&tool_command)
+                    && !crate::session::default_session().auto_approve()
+                {
+                    let notice = format!(
+                        "\n\n⚠️ *En attente de confirmation en bas de la fenêtre pour exécuter :* `{}`\n\n",
+                        tool_command
+                    );
+                    accumulated_content.push_str(&notice);
+                    on_chunk(&notice);
+                }
                 let tool_result = if call.function.name == "verify_project" {
                     // Vérification en streaming : chaque commande et sa sortie
                     // s'affichent en direct dans le transcript (style terminal).
@@ -797,8 +877,14 @@ where
                         .map(crate::tools::resolve_tool_path);
                     let report =
                         crate::tools::verify::run_verification_streaming(cwd.as_deref(), |chunk| {
-                            accumulated_content.push_str(chunk);
-                            on_chunk(chunk);
+                            for line in chunk.lines() {
+                                let t = line.trim();
+                                if !t.is_empty() {
+                                    let prefixed = format!("\n🔎 {}\n", t);
+                                    accumulated_content.push_str(&prefixed);
+                                    on_chunk(&prefixed);
+                                }
+                            }
                         })
                         .await;
                     crate::tools::ToolResult {
@@ -813,6 +899,9 @@ where
                 }
                 let elapsed_ms = started.elapsed().as_millis();
                 let failed = tool_result.content.starts_with("Erreur");
+                if !failed && let Some(key) = read_cache_key {
+                    read_files_cache.insert(key);
+                }
                 if is_explore_call {
                     read_calls_this_turn += 1;
                     if !failed {
@@ -825,7 +914,7 @@ where
                         }
                     }
                 }
-                let status_icon = if failed { "❌" } else { "✅" };
+                let status_icon = if failed { " ❌" } else { "" };
 
                 if let Some(spec_json) = tool_result
                     .content
@@ -851,7 +940,7 @@ where
                     on_chunk(&notice);
                 } else if call.function.name == "write_plan" {
                     let notice = format!(
-                        "\n\n🛡️ `write_plan` · `{}` {} — {} ms ({})\n\n",
+                        "\n\n🛡️ `write_plan` · `{}`{} · {} ms ({})\n\n",
                         if detail.is_empty() {
                             "plan.md".to_string()
                         } else {
@@ -866,7 +955,7 @@ where
                 } else if call.function.name == "verify_project" {
                     let first_line = tool_result.content.lines().next().unwrap_or("").to_string();
                     let notice = format!(
-                        "\n\n🔎 `verify_project` — {} ms\n{}\n\n",
+                        "\n\n🔎 `verify_project` · {} ms\n{}\n\n",
                         elapsed_ms, first_line
                     );
                     accumulated_content.push_str(&notice);
@@ -879,7 +968,7 @@ where
                         detail.clone()
                     };
                     let notice = format!(
-                        "\n\n🖥️ `run_command` {} — {} ms\n$ {}\n{}\n\n",
+                        "\n\n🖥️ `run_command`{} · {} ms\n$ {}\n{}\n\n",
                         status_icon, elapsed_ms, header, tool_result.content
                     );
                     accumulated_content.push_str(&notice);
@@ -887,19 +976,18 @@ where
                 } else {
                     let notice = if failed {
                         format!(
-                            "\n\n⚙️ `{}` ❌ — {} ms ({})\n\n",
+                            "\n\n⚙️ `{}` ❌ · {} ms ({})\n\n",
                             call.function.name, elapsed_ms, tool_result.content
                         )
                     } else {
                         format!(
-                            "\n\n⚙️ `{}` {} {} — {} ms\n\n",
+                            "\n\n⚙️ `{}`{} · {} ms\n\n",
                             call.function.name,
                             if detail.is_empty() {
                                 String::new()
                             } else {
-                                format!("`{}`", detail)
+                                format!(" {}", detail)
                             },
-                            status_icon,
                             elapsed_ms
                         )
                     };
@@ -965,21 +1053,67 @@ where
             continue;
         }
 
-        if !full_content.trim().is_empty() {
-            // Relance l'agent s'il veut conclure alors qu'il reste du travail :
-            // soit des tâches inachevées, soit aucune action encore effectuée
-            // (l'utilisateur a demandé du code mais le modèle s'est contenté de
-            // parler). Sans cela, l'agent « s'arrête » et il faut re-prompter.
-            let outstanding = remaining_tasks(&tasks);
-            let no_action = created_files.is_empty() && tool_executions_count == 0;
-            let wants_work = spec_mode || intent.modification_intent;
-            let should_continue = !is_last_iteration
-                && continuation_nudges < 4
-                && has_active_tools
-                && (!outstanding.is_empty() || (no_action && wants_work));
+        if truncated {
+            consecutive_truncations += 1;
+            if consecutive_truncations <= 2 && !is_last_iteration && has_active_tools {
+                let notice = if consecutive_truncations == 1 {
+                    format!(
+                        "\n\n⚠️ *Réflexion trop longue ({} tokens) — relance ciblée sur le premier fichier.*\n\n",
+                        max_tokens
+                    )
+                } else {
+                    format!(
+                        "\n\n⚠️ *Seconde troncature ({} tokens) — nouvelle tentative sur un petit fichier unique.*\n\n",
+                        max_tokens
+                    )
+                };
+                accumulated_content.push_str(&notice);
+                on_chunk(&notice);
 
-            if should_continue {
-                continuation_nudges += 1;
+                if !full_content.trim().is_empty() {
+                    messages.push(ChatMessage {
+                        role: "assistant".to_string(),
+                        content: Some(full_content.clone()),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        name: None,
+                    });
+                }
+                let recovery_msg = format!(
+                    "⚠️ TA RÉPONSE A ÉTÉ COUPÉE À {} TOKENS AVANT TOUT APPEL D'OUTIL (réflexion interne trop longue).\nRÈGLES IMPÉRATIVES POUR CE TOUR :\n1. Garde ta réflexion interne ULTRA-COURTE (3 phrases maximum).\n2. N'essaie PAS de concevoir tout le projet d'un coup.\n3. Appelle IMMÉDIATEMENT `write_file` pour UN SEUL petit fichier de fondation (ex: `docker-compose.yml`, `Dockerfile`, `composer.json` ou le script SQL) dès maintenant.",
+                    max_tokens
+                );
+                messages.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: Some(recovery_msg),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    name: None,
+                });
+                continue;
+            } else {
+                let stop_notice = format!(
+                    "\n\n⚠️ *La migration demandée est trop vaste pour être générée en une seule passe (limite de {} tokens atteinte plusieurs fois pendant la réflexion). Demandez-moi d'avancer étape par étape (ex. : « Étape 1 : crée uniquement docker-compose.yml, Dockerfile et composer.json »).*",
+                    max_tokens
+                );
+                accumulated_content.push_str(&stop_notice);
+                on_chunk(&stop_notice);
+                return Ok(accumulated_content);
+            }
+        }
+        consecutive_truncations = 0;
+
+        let outstanding = remaining_tasks(&tasks);
+        let wants_code_action =
+            !intent.audit_intent && (intent.modification_intent || intent.specs_already_answered);
+        let should_continue = !is_last_iteration
+            && continuation_nudges < 3
+            && has_active_tools
+            && (!outstanding.is_empty() || (wants_code_action && created_files.is_empty()));
+
+        if should_continue {
+            continuation_nudges += 1;
+            if !full_content.trim().is_empty() {
                 messages.push(ChatMessage {
                     role: "assistant".to_string(),
                     content: Some(full_content.clone()),
@@ -987,25 +1121,27 @@ where
                     tool_call_id: None,
                     name: None,
                 });
-                let nudge = if !outstanding.is_empty() {
-                    format!(
-                        "⚠️ Tu ne peux pas conclure : {} tâche(s) encore incomplète(s).\n{}\n\nAppelle IMMÉDIATEMENT l'outil nécessaire (`read_file`/`edit_file`/`write_file`/`verify_project`) pour avancer, puis `update_tasks` pour mettre à jour le plan. Ne termine qu'une fois TOUTES les tâches 'done' ET `verify_project` OK.",
-                        outstanding.len(),
-                        render_tasks(&tasks)
-                    )
-                } else {
-                    "⚠️ Tu n'as encore rien modifié ni vérifié. N'explique pas : AGIS MAINTENANT. Commence par `update_tasks` (plan des étapes), puis `read_file` le code concerné et `edit_file`/`write_file`, et termine par `verify_project`.".to_string()
-                };
-                messages.push(ChatMessage {
-                    role: "user".to_string(),
-                    content: Some(nudge),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    name: None,
-                });
-                continue;
             }
+            let nudge = if !outstanding.is_empty() {
+                format!(
+                    "⚠️ Tu ne peux pas conclure : {} tâche(s) encore incomplète(s).\n{}\n\nAppelle IMMÉDIATEMENT `write_file` ou `edit_file` (ou `verify_project` si le code est écrit) pour avancer, puis `update_tasks`. Ne termine qu'une fois TOUTES les tâches 'done'.",
+                    outstanding.len(),
+                    render_tasks(&tasks)
+                )
+            } else {
+                "⚠️ Aucun fichier n'a encore été créé ou modifié. Passe IMMEDIATEMENT à l'implémentation en appelant `write_file` ou `edit_file` dès ce tour (un fichier par appel).".to_string()
+            };
+            messages.push(ChatMessage {
+                role: "user".to_string(),
+                content: Some(nudge),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            });
+            continue;
+        }
 
+        if !full_content.trim().is_empty() {
             let mut final_text =
                 if !accumulated_content.trim().is_empty() && accumulated_content != full_content {
                     accumulated_content

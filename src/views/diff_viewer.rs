@@ -891,6 +891,10 @@ pub fn changed_files_review_box(
         }
     }
 
+    if total_added == 0 && total_deleted == 0 {
+        return ui::empty();
+    }
+
     let active_idx = (*diff_review.selected_diff_idx.read()).min(total_files.saturating_sub(1));
     let inline_idx = *diff_review.inline_diff_idx.read();
     let box_expanded = *diff_review.review_box_expanded.read();
