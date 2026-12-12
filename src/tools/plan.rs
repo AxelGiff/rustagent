@@ -419,25 +419,32 @@ pub fn normalize_spec_questions(args: &Value, user_hint: &str) -> Value {
 /// Détecte et renvoie le chemin du dossier de projet mentionné dans le prompt ou l'historique.
 pub fn detect_project_dir(user_msg: &str, history_texts: &[String]) -> Option<std::path::PathBuf> {
     let mut combined = String::from(user_msg);
-    for h in history_texts.iter().rev().take(6) {
+    for h in history_texts.iter().rev().take(2) {
         combined.push('\n');
         combined.push_str(h);
     }
 
     let mut candidate_dirs: Vec<std::path::PathBuf> = Vec::new();
+    let mut scanned_tokens = 0usize;
 
     for raw_token in combined.split(|c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '`' | '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | ':'
-            )
+        c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';')
     }) {
+        if scanned_tokens >= 250 {
+            break;
+        }
+        scanned_tokens += 1;
+
         let token = raw_token
             .trim()
             .trim_start_matches('@')
+            .trim_end_matches(':')
             .trim_matches(|c: char| c == '.' || c == ',' || c == ';');
-        if token.len() < 3 {
+        if token.len() < 3
+            || token.starts_with("//")
+            || token.starts_with("\\\\")
+            || token.contains("://")
+        {
             continue;
         }
         if token.contains('/') || token.contains('\\') || token.starts_with('~') {
@@ -565,9 +572,9 @@ pub fn infer_project_root_from_path(path: &Path) -> Option<std::path::PathBuf> {
 /// Détecte automatiquement un dossier de projet mentionné dans le prompt ou l'historique
 /// et pré-charge la liste de ses fichiers principaux pour éviter au modèle d'appeler
 /// `list_directory` / `search_files` en boucle.
-pub fn detect_project_snapshot(user_msg: &str, history_texts: &[String]) -> String {
-    let project_dir = detect_project_dir(user_msg, history_texts)
-        .or_else(|| crate::session::active_project_root());
+pub fn detect_project_snapshot(user_msg: &str, _history_texts: &[String]) -> String {
+    let project_dir = crate::session::active_project_root()
+        .or_else(|| detect_project_dir(user_msg, &[]));
     let Some(project_dir) = project_dir else {
         return String::new();
     };
@@ -631,4 +638,29 @@ pub fn write_auto_plan(user_msg: &str, history_texts: &[String]) -> Option<Strin
     ensure_plan_in_gitignore(&plan_path);
     let _ = std::fs::write(&plan_path, &plan_md);
     Some(plan_path.to_string_lossy().replace('\\', "/"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_project_dir_ignores_urls_and_unc_comments_quickly() {
+        let started = std::time::Instant::now();
+        let prompt = "Audit https://owasp.org/top10 http://localhost:8000/api //comment/path \\\\server\\share";
+        let res = detect_project_dir(prompt, &[]);
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
+        if let Some(p) = res {
+            let s = p.to_string_lossy();
+            assert!(!s.starts_with("//") && !s.starts_with("\\\\"), "unexpected UNC path: {s}");
+        }
+    }
+
+    #[test]
+    fn resolve_tool_path_skips_unc_and_urls() {
+        let started = std::time::Instant::now();
+        assert_eq!(resolve_tool_path("//example.com/share"), "//example.com/share");
+        assert_eq!(resolve_tool_path("https://owasp.org/top10"), "https://owasp.org/top10");
+        assert!(started.elapsed() < std::time::Duration::from_millis(200));
+    }
 }

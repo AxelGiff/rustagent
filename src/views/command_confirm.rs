@@ -14,20 +14,20 @@ pub fn command_confirmation_bar(command: PendingCommand, colors: ColorsSheet) ->
 
     let on_accept = move |_| {
         let id = accept_id.clone();
-        spawn(async move {
+        tokio::spawn(async move {
             let _ = resolve_command(&id, true).await;
         });
     };
     let on_reject = move |_| {
         let id = reject_id.clone();
-        spawn(async move {
+        tokio::spawn(async move {
             let _ = resolve_command(&id, false).await;
         });
     };
     let on_always = move |_| {
         let id = always_id.clone();
         set_auto_approve(true);
-        spawn(async move {
+        tokio::spawn(async move {
             let _ = resolve_command(&id, true).await;
         });
     };

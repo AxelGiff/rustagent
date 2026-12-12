@@ -62,6 +62,11 @@ pub fn resolve_tool_path(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
+    // Évite tout accès UNC réseau Windows (`//host/share`, `\\host\share`) ou URL (`https://...`)
+    // qui bloquerait `Path::exists()` / `is_dir()` pendant 20-45s par timeout SMB.
+    if trimmed.starts_with("//") || trimmed.starts_with("\\\\") || trimmed.contains("://") {
+        return trimmed.to_string();
+    }
 
     if let Some(home) = user_home_dir() {
         let home_str = home.to_string_lossy().replace('\\', "/");
@@ -202,6 +207,11 @@ pub fn search_dir_recursive(
         if name == "target"
             || name == ".git"
             || name == "node_modules"
+            || name == "vendor"
+            || name == "var"
+            || name == "__pycache__"
+            || name == "venv"
+            || name == ".venv"
             || name == "dist"
             || name == "build"
             || name == ".angular"
@@ -455,6 +465,10 @@ const SAFE_COMMAND_PREFIXES: &[&str] = &[
     "pip freeze",
     "pip --version",
     "tsc --version",
+    "php --version",
+    "php -v",
+    "mysql --version",
+    "composer --version",
     // Créations non destructrices
     "mkdir",
     "touch",

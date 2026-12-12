@@ -329,16 +329,22 @@ fn app() -> impl IntoElement {
                                 let _ = term.write(cmd.as_bytes());
                             }
                         }
-                        diff::upsert_diff(&mut pending_diffs_ev.write(), diff);
-                        *center_view_ev.write() = CenterViewMode::Diff;
-                        chat_scroll_ev.scroll_to(ScrollPosition::End, Direction::Vertical);
+                        if diff.old_content != diff.new_content {
+                            diff::upsert_diff(&mut pending_diffs_ev.write(), diff);
+                            *center_view_ev.write() = CenterViewMode::Diff;
+                            chat_scroll_ev.scroll_to(ScrollPosition::End, Direction::Vertical);
+                        }
                     }
                     AgentUiEvent::Done { ai_idx, result } => {
                         *is_generating_ev.write() = false;
                         match result {
                             Ok((final_response, new_diffs)) => {
-                                if !new_diffs.is_empty() {
-                                    for d in new_diffs {
+                                let real_diffs: Vec<_> = new_diffs
+                                    .into_iter()
+                                    .filter(|d| d.old_content != d.new_content)
+                                    .collect();
+                                if !real_diffs.is_empty() {
+                                    for d in real_diffs {
                                         diff::upsert_diff(&mut pending_diffs_ev.write(), d);
                                     }
                                     *center_view_ev.write() = CenterViewMode::Diff;
@@ -458,6 +464,14 @@ fn app() -> impl IntoElement {
 
             let spec_mode = *is_spec_mode.read();
             let pending_diffs_snapshot = pending_diffs.read().clone();
+
+            let (mut pending_diffs_reset, mut selected_diff_idx_reset, mut inline_diff_idx_reset, mut review_box_expanded_reset, mut center_view_mode_reset) =
+                (pending_diffs, selected_diff_idx, inline_diff_idx, review_box_expanded, center_view_mode);
+            pending_diffs_reset.write().clear();
+            *selected_diff_idx_reset.write() = 0;
+            *inline_diff_idx_reset.write() = None;
+            *review_box_expanded_reset.write() = false;
+            *center_view_mode_reset.write() = CenterViewMode::Editor;
 
             messages.write().push(Message {
                 role: Role::AI,
@@ -632,7 +646,12 @@ fn app() -> impl IntoElement {
     } else {
         root = root
             .child(toolbar)
-            .child(rect().expanded().child(main_workspace));
+            .child(
+                rect()
+                    .width(Size::fill())
+                    .height(Size::flex(1.))
+                    .child(main_workspace),
+            );
     }
 
     // Command confirmation bar, spanning the whole window.

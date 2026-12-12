@@ -24,6 +24,9 @@ pub struct DeltaAccumulator {
     /// (`"stop"`, `"tool_calls"`, `"length"`, ...). `"length"` means the
     /// completion was cut off by `max_tokens`.
     finish_reason: Option<String>,
+    /// Monotonic counter incremented for every non-empty payload chunk received
+    /// (including reasoning and tool argument fragments).
+    activity_count: usize,
 }
 
 impl Default for DeltaAccumulator {
@@ -43,6 +46,7 @@ impl DeltaAccumulator {
             last_tool_idx: 0,
             streamed_arg_bytes: 0,
             finish_reason: None,
+            activity_count: 0,
         }
     }
 
@@ -88,15 +92,19 @@ impl DeltaAccumulator {
                 .or_else(|| delta.get("reasoning"))
                 .or_else(|| delta.get("thought"))
                 .and_then(|v| v.as_str())
-                && let Some(banner) = self.thinking.ingest_reasoning(reasoning)
+                && !reasoning.is_empty()
             {
-                out.push(banner.to_string());
+                self.activity_count += 1;
+                if let Some(banner) = self.thinking.ingest_reasoning(reasoning) {
+                    out.push(banner.to_string());
+                }
             }
 
             // 2. Traitement du contenu texte avec masquage de <think>...</think>
             if let Some(content) = delta.get("content").and_then(|v| v.as_str())
                 && !content.is_empty()
             {
+                self.activity_count += 1;
                 self.full_content.push_str(content);
                 let safe_chunk = self.thinking.process_chunk(content);
                 if !safe_chunk.is_empty() {
@@ -160,6 +168,10 @@ impl DeltaAccumulator {
                         .or_else(|| call.get("arguments"))
                         .or_else(|| call.get("parameters"));
 
+                    if incoming_id.is_some() || fn_name.is_some() || raw_args_val.is_some() {
+                        self.activity_count += 1;
+                    }
+
                     if let Some(val) = raw_args_val {
                         if let Some(args_str) = val.as_str() {
                             entry.2.push_str(args_str);
@@ -187,7 +199,8 @@ impl DeltaAccumulator {
                     String::new(),
                     String::new(),
                 ));
-                if let Some(name) = legacy_fn.get("name").and_then(|v| v.as_str()) {
+                let legacy_name = legacy_fn.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+                if let Some(name) = legacy_name {
                     entry.1.push_str(name);
                     if !entry.1.is_empty() && self.announced_tools.insert(0) {
                         out.push(format!("\n⏳ *Préparation de `{}` en cours* ", entry.1));
@@ -196,6 +209,9 @@ impl DeltaAccumulator {
                 let raw_args_val = legacy_fn
                     .get("arguments")
                     .or_else(|| legacy_fn.get("parameters"));
+                if legacy_name.is_some() || raw_args_val.is_some() {
+                    self.activity_count += 1;
+                }
                 if let Some(val) = raw_args_val {
                     if let Some(args_str) = val.as_str() {
                         entry.2.push_str(args_str);
@@ -207,6 +223,7 @@ impl DeltaAccumulator {
         } else if let Some(text) = first.get("text").and_then(|v| v.as_str())
             && !text.is_empty()
         {
+            self.activity_count += 1;
             self.full_content.push_str(text);
             let safe_chunk = self.thinking.process_chunk(text);
             if !safe_chunk.is_empty() {
@@ -245,5 +262,39 @@ impl DeltaAccumulator {
     /// The user-visible text accumulated so far (used on cancellation).
     pub fn clean_content(&self) -> &str {
         &self.thinking.clean_content
+    }
+
+    /// Number of non-empty stream chunks processed so far (including hidden reasoning and tool args).
+    pub fn activity_count(&self) -> usize {
+        self.activity_count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_chunks_increment_activity_count_without_visible_output() {
+        let mut acc = DeltaAccumulator::new();
+        assert_eq!(acc.activity_count(), 0);
+
+        let first = acc
+            .process_data(r#"{"choices":[{"delta":{"reasoning_content":"Analyse..."}}]}"#)
+            .unwrap();
+        assert!(!first.is_empty());
+        assert_eq!(acc.activity_count(), 1);
+
+        let second = acc
+            .process_data(r#"{"choices":[{"delta":{"reasoning_content":" suite"}}]}"#)
+            .unwrap();
+        assert!(second.is_empty());
+        assert_eq!(acc.activity_count(), 2);
+
+        let third = acc
+            .process_data(r#"{"choices":[{"delta":{"reasoning_content":" fin"}}]}"#)
+            .unwrap();
+        assert!(third.is_empty());
+        assert_eq!(acc.activity_count(), 3);
     }
 }

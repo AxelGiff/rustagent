@@ -57,12 +57,19 @@ pub fn analyze_intent(
             .take(4)
             .any(|m| m.content.contains("SPEC_QUESTIONS_JSON:"));
     let project_preloaded = system_prompt.contains("[PROJET CIBLE PRÉ-CHARGÉ AUTOMATIQUEMENT");
-    let wants_terminal_cmd = [
-        "terminal", "bash", "commande", "npm ", "cargo ", "pip ", "pytest", "compile", "compil",
-        "build", "lance ", "lancer", "exécute", "execute", "run ", "tester", "test ", "tests",
-    ]
-    .iter()
-    .any(|k| lower_prompt.contains(k));
+    let is_how_to_question = (lower_prompt.contains("comment ")
+        || lower_prompt.contains("how to ")
+        || lower_prompt.contains("how do i "))
+        && !lower_prompt.contains("exécute")
+        && !lower_prompt.contains("execute");
+    let wants_terminal_cmd = !is_how_to_question
+        && [
+            "terminal", "bash", "commande", "npm ", "cargo ", "pip ", "pytest", "compile",
+            "compil", "build", "lance ", "lancer", "exécute", "execute", "run ", "tester",
+            "test ", "tests",
+        ]
+        .iter()
+        .any(|k| lower_prompt.contains(k));
     let mentions_existing_folder = project_preloaded
         || user_prompt.contains('/')
         || user_prompt.contains('\\')
@@ -277,19 +284,38 @@ pub fn active_tools_for_iteration(
     }
 }
 
-/// Truncate large tool outputs from older turns to keep the context window small.
-pub fn truncate_old_tool_outputs(messages: &mut [ChatMessage]) {
+/// Truncate large tool outputs from older turns only when context grows large
+/// (>= 128k chars / ~32k tokens), returning `true` if any output was truncated.
+pub fn truncate_old_tool_outputs(messages: &mut [ChatMessage]) -> bool {
+    let total_chars: usize = messages
+        .iter()
+        .map(|m| {
+            m.content.as_deref().map(str::len).unwrap_or(0)
+                + m.tool_calls
+                    .as_ref()
+                    .map(|tc| tc.iter().map(|c| c.function.arguments.len()).sum::<usize>())
+                    .unwrap_or(0)
+        })
+        .sum();
+
+    if total_chars < 128_000 {
+        return false;
+    }
+
     let total_msgs = messages.len();
-    if total_msgs > 8 {
-        for msg in messages.iter_mut().take(total_msgs.saturating_sub(4)) {
+    let mut truncated_any = false;
+    if total_msgs > 12 {
+        for msg in messages.iter_mut().take(total_msgs.saturating_sub(8)) {
             if msg.role == "tool"
                 && let Some(content) = &mut msg.content
-                && content.len() > 1000
+                && content.len() > 3000
             {
-                *content = crate::tools::truncate_output(content, 20, 800);
+                *content = crate::tools::truncate_output(content, 60, 2500);
+                truncated_any = true;
             }
         }
     }
+    truncated_any
 }
 
 /// Turn the accumulated streaming tool-call fragments into clean [`ToolCall`]s.
@@ -384,5 +410,67 @@ mod tests {
         assert!(!names.contains(&"search_files"), "search_files should be excluded");
         assert!(names.contains(&"write_file"), "write_file should be available");
         assert!(names.contains(&"edit_file"), "edit_file should be available");
+    }
+
+    #[test]
+    fn truncate_old_tool_outputs_preserves_files_under_128k_chars() {
+        let content_2k = "x".repeat(2000);
+        let mut msgs: Vec<ChatMessage> = (0..10)
+            .map(|i| ChatMessage {
+                role: if i == 1 { "tool" } else { "assistant" }.to_string(),
+                content: Some(if i == 1 {
+                    content_2k.clone()
+                } else {
+                    "ok".to_string()
+                }),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            })
+            .collect();
+
+        let truncated = truncate_old_tool_outputs(&mut msgs);
+        assert!(!truncated);
+        assert_eq!(msgs[1].content.as_deref(), Some(content_2k.as_str()));
+    }
+
+    #[test]
+    fn truncate_old_tool_outputs_truncates_when_over_128k_chars() {
+        let large_tool = "line\n".repeat(1000); // 5000 chars (> 3000)
+        let filler = "a".repeat(20_000);
+        let mut msgs: Vec<ChatMessage> = (0..14)
+            .map(|i| ChatMessage {
+                role: if i == 1 { "tool" } else { "assistant" }.to_string(),
+                content: Some(if i == 1 {
+                    large_tool.clone()
+                } else {
+                    filler.clone()
+                }),
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+            })
+            .collect();
+
+        let truncated = truncate_old_tool_outputs(&mut msgs);
+        assert!(truncated);
+        assert!(msgs[1].content.as_ref().unwrap().len() < large_tool.len());
+    }
+
+    #[test]
+    fn how_to_question_excludes_run_command_while_action_keeps_it() {
+        let how_to = "Dans mon projet Netcards, comment je lance le projet ?";
+        let how_to_intent = analyze_intent(&how_to.to_lowercase(), how_to, "", &[]);
+        assert!(!how_to_intent.wants_terminal_cmd);
+        let how_to_tools =
+            select_initial_tools(crate::tools::get_tool_definitions(), &how_to_intent, false);
+        assert!(!how_to_tools.iter().any(|t| tool_name(t) == "run_command"));
+
+        let action = "Lance les tests cargo test";
+        let action_intent = analyze_intent(&action.to_lowercase(), action, "", &[]);
+        assert!(action_intent.wants_terminal_cmd);
+        let action_tools =
+            select_initial_tools(crate::tools::get_tool_definitions(), &action_intent, false);
+        assert!(action_tools.iter().any(|t| tool_name(t) == "run_command"));
     }
 }
