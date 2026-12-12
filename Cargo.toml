@@ -1,6 +1,6 @@
 [package]
-name = "coding-assistant"
-version = "0.1.0"
+name = "rust-agent"
+version = "1.0.0"
 description = "A Freya-based coding assistant GUI that turns natural-language chat into runnable code in an editor and terminal."
 license = "MIT"
 publish = false
@@ -27,16 +27,16 @@ resolver = "2"
 
 # macOS .app bundle configuration (used by `cargo bundle`).
 [package.metadata.bundle]
-name = "Coding Assistant"
-identifier = "com.example.coding-assistant"
+name = "Rust Agent"
+identifier = "com.example.rust-agent"
 icon = ["assets/icon.icns"]
 category = "public.app-category.developer-tools"
 short_description = "A coding assistant that turns chat into runnable code."
 
 # Linux .deb package configuration (used by `cargo deb`).
 [package.metadata.deb]
-maintainer = "Coding Assistant Developers <dev@example.com>"
-copyright = "2026 Coding Assistant Developers"
+maintainer = "Rust Agent"
+copyright = "2026 Rust Agent Developers"
 license-file = ["LICENSE"]
 section = "utility"
 priority = "optional"
