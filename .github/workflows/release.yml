@@ -13,10 +13,10 @@ env:
 
 jobs:
   # ------------------------------------------------------------------
-  # Windows: build the release binary and create an MSI installer.
+  # Windows: build the standalone portable .exe release binary.
   # ------------------------------------------------------------------
   windows:
-    name: Windows (MSI)
+    name: Windows (EXE)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,17 +24,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
         run: cargo build --release
-      - name: Install cargo-wix
-        run: cargo install cargo-wix
-      - name: Generate WiX manifest
-        run: cargo wix init
-      - name: Build MSI installer
-        run: cargo wix --no-build --nocapture
-      - name: Upload MSI artifact
+      - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rust-agent-windows-msi
-          path: target/wix/*.msi
+          name: rust-agent-windows-exe
+          path: target/release/rust-agent.exe
+          if-no-files-found: error
 
   # ------------------------------------------------------------------
   # macOS: build the release binary and create a .app bundle + .dmg.
@@ -62,6 +57,7 @@ jobs:
         with:
           name: rust-agent-macos-dmg
           path: Rust-Agent.dmg
+          if-no-files-found: error
 
   # ------------------------------------------------------------------
   # Linux: build the release binary and create a .deb package.
@@ -88,3 +84,29 @@ jobs:
         with:
           name: rust-agent-linux-deb
           path: target/debian/*.deb
+          if-no-files-found: error
+
+  # ------------------------------------------------------------------
+  # Publish a GitHub Release automatically when a v* tag is pushed.
+  # ------------------------------------------------------------------
+  release:
+    name: Publish GitHub Release
+    needs: [windows, macos, linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: List release assets
+        run: ls -la release-assets
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*

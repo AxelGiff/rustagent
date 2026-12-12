@@ -34,7 +34,7 @@ It produces:
 
 | Platform | Tool | Artifact |
 |----------|------|----------|
-| Windows  | `cargo-wix` | `.msi` installer |
+| Windows  | `cargo build --release` | Portable `.exe` binary (`rust-agent.exe`) |
 | macOS    | `cargo-bundle` + `hdiutil` | `.app` bundle inside a `.dmg` |
 | Linux    | `cargo-deb` | `.deb` package |
 
@@ -44,7 +44,7 @@ cross-compiled from a single host). It is triggered either manually
 
 ### Prerequisites
 
-- **Windows**: `cargo-wix` (installed by the workflow). The
+- **Windows**: built directly with `cargo build --release`. The
   `windows_subsystem = "windows"` attribute in `src/main.rs` makes the release
   binary run as a GUI app without a console window.
 - **macOS**: `cargo-bundle` (installed by the workflow). Bundle metadata lives
@@ -63,10 +63,11 @@ cross-compiled from a single host). It is triggered either manually
    git tag v0.2.0
    git push origin v0.2.0
    ```
-   Pushing the tag triggers the `Release` workflow, which builds and uploads
-   the platform artifacts.
-5. **Download the artifacts** from the workflow run and attach them to a
-   GitHub Release, or publish them through your distribution channel.
+   Pushing the tag triggers the `Release` workflow, which builds all three
+   platforms and automatically creates a GitHub Release with `rust-agent.exe`,
+   `Rust-Agent.dmg`, and the `.deb` package attached.
+5. **Review the published release** on the GitHub Releases page (generated release
+   notes and attached binaries).
 
 ## Signing / notarization
 
