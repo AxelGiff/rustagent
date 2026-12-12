@@ -82,7 +82,13 @@ pub fn build_env_context(
 
     format!(
         "\n\n[PROJET ACTIF CIBLE OUVERT DANS RUSTAGENT]\n- Dossier racine du projet ouvert : `{}`\n- RÈGLE CRITIQUE : L'utilisateur a ouvert le projet situé dans `{}`. TOUTES tes analyses (audit de sécurité OWASP, modèle de menaces, refactoring), lectures (`read_file`), recherches (`list_directory`, `search_files`), modifications (`edit_file`) et créations (`write_file`) DOIVENT impérativement cibler ce projet `{}` et ses fichiers sources.\nTu ne dois JAMAIS analyser ni modifier le code source de l'application RustAgent (`{}`) !\n\n[ENVIRONNEMENT & CHEMINS]\n- Dossier Home utilisateur (`~` / `$HOME`) : `{}`{}{}",
-        project_dir_str, project_dir_str, project_dir_str, cwd_dir_str, home_dir_str, project_snapshot, editor_context
+        project_dir_str,
+        project_dir_str,
+        project_dir_str,
+        cwd_dir_str,
+        home_dir_str,
+        project_snapshot,
+        editor_context
     )
 }
 
@@ -443,7 +449,8 @@ pub async fn run_agent_turn(
 
     match result {
         Ok(response) => {
-            let was_cancelled = response.contains("⏹") || crate::session::default_session().is_cancel_requested();
+            let was_cancelled =
+                response.contains("⏹") || crate::session::default_session().is_cancel_requested();
             let allow_fallback_extraction = wants_code
                 || turn_intent.modification_intent
                 || turn_intent.applying_previous_plan

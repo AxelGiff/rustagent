@@ -65,8 +65,8 @@ pub fn analyze_intent(
     let wants_terminal_cmd = !is_how_to_question
         && [
             "terminal", "bash", "commande", "npm ", "cargo ", "pip ", "pytest", "compile",
-            "compil", "build", "lance ", "lancer", "exécute", "execute", "run ", "tester",
-            "test ", "tests",
+            "compil", "build", "lance ", "lancer", "exécute", "execute", "run ", "tester", "test ",
+            "tests",
         ]
         .iter()
         .any(|k| lower_prompt.contains(k));
@@ -133,8 +133,16 @@ pub fn analyze_intent(
     .any(|k| lower_prompt.contains(k));
 
     let has_write_verb = [
-        "corrige", "corriger", "modifie", "modifier", "créer", "creer", "ajoute", "ajouter",
-        "implémente", "implemente",
+        "corrige",
+        "corriger",
+        "modifie",
+        "modifier",
+        "créer",
+        "creer",
+        "ajoute",
+        "ajouter",
+        "implémente",
+        "implemente",
     ]
     .iter()
     .any(|k| {
@@ -406,10 +414,22 @@ mod tests {
         assert!(intent.modification_intent);
         let selected = select_initial_tools(crate::tools::get_tool_definitions(), &intent, false);
         let names: Vec<&str> = selected.iter().map(tool_name).collect();
-        assert!(!names.contains(&"list_directory"), "list_directory should be excluded");
-        assert!(!names.contains(&"search_files"), "search_files should be excluded");
-        assert!(names.contains(&"write_file"), "write_file should be available");
-        assert!(names.contains(&"edit_file"), "edit_file should be available");
+        assert!(
+            !names.contains(&"list_directory"),
+            "list_directory should be excluded"
+        );
+        assert!(
+            !names.contains(&"search_files"),
+            "search_files should be excluded"
+        );
+        assert!(
+            names.contains(&"write_file"),
+            "write_file should be available"
+        );
+        assert!(
+            names.contains(&"edit_file"),
+            "edit_file should be available"
+        );
     }
 
     #[test]

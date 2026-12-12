@@ -137,7 +137,8 @@ impl DeltaAccumulator {
                         && !existing.1.is_empty()
                         && !existing.2.is_empty()
                         && (fn_name.is_some()
-                            || incoming_id.is_some_and(|id| !existing.0.is_empty() && id != existing.0))
+                            || incoming_id
+                                .is_some_and(|id| !existing.0.is_empty() && id != existing.0))
                     {
                         idx = self.tool_calls.keys().max().map(|m| m + 1).unwrap_or(0);
                     }
@@ -199,7 +200,10 @@ impl DeltaAccumulator {
                     String::new(),
                     String::new(),
                 ));
-                let legacy_name = legacy_fn.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+                let legacy_name = legacy_fn
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
                 if let Some(name) = legacy_name {
                     entry.1.push_str(name);
                     if !entry.1.is_empty() && self.announced_tools.insert(0) {

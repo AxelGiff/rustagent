@@ -479,6 +479,7 @@ fn render_hunk_header(
 }
 
 /// Builds unified diff rows with interactive Hunk headers when `enable_hunk_actions` is true.
+#[allow(clippy::too_many_arguments)]
 fn build_unified_diff_elements(
     diff_lines: &[diff::DiffLine],
     max_rows: Option<usize>,
@@ -522,8 +523,7 @@ fn build_unified_diff_elements(
             break;
         }
 
-        if enable_hunk_headers
-            && let Some(hunk) = hunks.iter().find(|h| h.line_range.start == idx)
+        if enable_hunk_headers && let Some(hunk) = hunks.iter().find(|h| h.line_range.start == idx)
         {
             elements.push(render_hunk_header(
                 hunk,
@@ -622,12 +622,8 @@ fn build_split_diff_elements(
             colors,
         ));
 
-        let (hunk_rows, next_old, next_new) = diff::build_split_rows_for_slice(
-            diff_lines,
-            hunk.line_range.clone(),
-            old_ln,
-            new_ln,
-        );
+        let (hunk_rows, next_old, next_new) =
+            diff::build_split_rows_for_slice(diff_lines, hunk.line_range.clone(), old_ln, new_ln);
         old_ln = next_old;
         new_ln = next_new;
         for r in &hunk_rows {
@@ -661,10 +657,7 @@ fn render_status_tag(status: DiffStatus, c: &ColorsSheet) -> Element {
 /// - Dropdown selector (`Select`) to switch between modified files,
 /// - Toggle button between **Unified (`☰`)** and **Side-by-Side (`◫ Côte-à-côte`)** views,
 /// - Per-Hunk **Accept / Reject** buttons (`✓ Accepter ce bloc` / `✗ Rejeter ce bloc`).
-pub fn diff_viewer_panel(
-    diff_review: DiffReviewState,
-    colors: ColorsSheet,
-) -> impl IntoElement {
+pub fn diff_viewer_panel(diff_review: DiffReviewState, colors: ColorsSheet) -> impl IntoElement {
     let diffs = diff_review.pending_diffs.read().clone();
     if diffs.is_empty() {
         return rect()
@@ -789,7 +782,11 @@ pub fn diff_viewer_panel(
                             } else {
                                 "◫ Côte-à-côte"
                             },
-                            if is_split { Tone::Primary } else { Tone::Subtle },
+                            if is_split {
+                                Tone::Primary
+                            } else {
+                                Tone::Subtle
+                            },
                             &colors,
                             move |_| diff_review.toggle_split_view(),
                         ))
@@ -855,20 +852,14 @@ pub fn diff_viewer_panel(
                 .height(Size::flex(1.))
                 .padding(8.)
                 .background(colors.surface_secondary)
-                .child(
-                    ScrollView::new()
-                        .child(rect().width(Size::fill()).children(line_elements)),
-                ),
+                .child(ScrollView::new().child(rect().width(Size::fill()).children(line_elements))),
         )
         .into_element()
 }
 
 /// Antigravity-style collapsible "Changed Files Review Box" rendered at the end of the conversation.
 /// Clicking the arrow button (`▸` / `▾`) unfolds or folds the list of modified files.
-pub fn changed_files_review_box(
-    diff_review: DiffReviewState,
-    colors: ColorsSheet,
-) -> Element {
+pub fn changed_files_review_box(diff_review: DiffReviewState, colors: ColorsSheet) -> Element {
     let diffs = diff_review.pending_diffs.read().clone();
     if diffs.is_empty() {
         return ui::empty();

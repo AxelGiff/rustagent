@@ -310,6 +310,7 @@ pub fn matches_open_editor(diff_path: &str, open_file: &str) -> bool {
 }
 
 /// Takes a pending diff by index or the first available diff if index is out of bounds.
+#[allow(dead_code)]
 pub fn take_diff(diffs: &mut Vec<PendingDiff>, idx: usize) -> Option<PendingDiff> {
     if idx < diffs.len() {
         Some(diffs.remove(idx))

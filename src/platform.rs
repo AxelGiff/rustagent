@@ -330,7 +330,14 @@ pub fn pick_folder_dialog(initial_dir: Option<&std::path::Path>) -> Option<std::
             init_str, init_str, init_str
         );
         let output = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-Sta", "-WindowStyle", "Hidden", "-Command", &script])
+            .args([
+                "-NoProfile",
+                "-Sta",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &script,
+            ])
             .output()
             .ok()?;
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -385,7 +392,10 @@ pub fn pick_folder_dialog(initial_dir: Option<&std::path::Path>) -> Option<std::
 /// Construit la commande shell permettant au terminal intégré de se déplacer dans `dir`.
 pub fn cd_command(dir: &std::path::Path) -> String {
     let uses_bash = find_bash_executable().is_some() || !cfg!(windows);
-    let normalized = dir.to_string_lossy().replace('\\', "/").replace('"', "\\\"");
+    let normalized = dir
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('"', "\\\"");
     if uses_bash {
         format!("cd \"{}\"\n", normalized)
     } else {
@@ -407,8 +417,7 @@ pub fn find_vscode_command() -> Option<String> {
         }
         if let Some(program_files) = std::env::var_os("ProgramFiles") {
             candidates.push(
-                std::path::PathBuf::from(program_files)
-                    .join(r"Microsoft VS Code\bin\code.cmd"),
+                std::path::PathBuf::from(program_files).join(r"Microsoft VS Code\bin\code.cmd"),
             );
         }
         for c in candidates {

@@ -127,9 +127,7 @@ pub fn resolve_tool_path(raw: &str) -> String {
 
     // Priorité au projet actif ouvert dans l'interface pour les chemins relatifs.
     if let Some(active_root) = crate::session::active_project_root() {
-        let clean_rel = trimmed
-            .trim_start_matches("./")
-            .trim_start_matches(".\\");
+        let clean_rel = trimmed.trim_start_matches("./").trim_start_matches(".\\");
         if clean_rel == "." || clean_rel.is_empty() {
             return active_root.to_string_lossy().replace('\\', "/");
         }
@@ -298,10 +296,7 @@ pub fn is_sensitive_security_target(raw_path: &str) -> Option<&'static str> {
     }
 
     // Trousseaux GPG & certificats privés
-    if trimmed.contains(".gnupg/")
-        || trimmed.ends_with(".p12")
-        || trimmed.ends_with(".pfx")
-    {
+    if trimmed.contains(".gnupg/") || trimmed.ends_with(".p12") || trimmed.ends_with(".pfx") {
         return Some("trousseaux cryptographiques ou certificats privés");
     }
 
@@ -341,10 +336,19 @@ pub fn dangerous_command_reason(cmd: &str) -> Option<&'static str> {
         ("remove-item -recurse", "suppression récursive PowerShell"),
         ("format c:", "formatage de disque"),
         ("format ", "formatage de volume ou de disque"),
-        ("diskpart", "manipulation de bas niveau des partitions et disques"),
+        (
+            "diskpart",
+            "manipulation de bas niveau des partitions et disques",
+        ),
         ("reg delete", "suppression de clés de registre système"),
-        ("chmod -r 777", "compromission totale des permissions récursives"),
-        ("chown -r", "changement massif et récursif de propriétaire de fichiers"),
+        (
+            "chmod -r 777",
+            "compromission totale des permissions récursives",
+        ),
+        (
+            "chown -r",
+            "changement massif et récursif de propriétaire de fichiers",
+        ),
         ("mkfs", "formatage de disque"),
         ("shutdown", "arrêt de la machine"),
         ("reboot", "redémarrage de la machine"),

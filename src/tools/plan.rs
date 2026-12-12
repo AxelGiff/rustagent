@@ -425,15 +425,16 @@ pub fn detect_project_dir(user_msg: &str, history_texts: &[String]) -> Option<st
     }
 
     let mut candidate_dirs: Vec<std::path::PathBuf> = Vec::new();
-    let mut scanned_tokens = 0usize;
 
-    for raw_token in combined.split(|c: char| {
-        c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';')
-    }) {
+    for (scanned_tokens, raw_token) in combined
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '`' | '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';')
+        })
+        .enumerate()
+    {
         if scanned_tokens >= 250 {
             break;
         }
-        scanned_tokens += 1;
 
         let token = raw_token
             .trim()
@@ -573,8 +574,8 @@ pub fn infer_project_root_from_path(path: &Path) -> Option<std::path::PathBuf> {
 /// et pré-charge la liste de ses fichiers principaux pour éviter au modèle d'appeler
 /// `list_directory` / `search_files` en boucle.
 pub fn detect_project_snapshot(user_msg: &str, _history_texts: &[String]) -> String {
-    let project_dir = crate::session::active_project_root()
-        .or_else(|| detect_project_dir(user_msg, &[]));
+    let project_dir =
+        crate::session::active_project_root().or_else(|| detect_project_dir(user_msg, &[]));
     let Some(project_dir) = project_dir else {
         return String::new();
     };
@@ -652,15 +653,24 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_millis(200));
         if let Some(p) = res {
             let s = p.to_string_lossy();
-            assert!(!s.starts_with("//") && !s.starts_with("\\\\"), "unexpected UNC path: {s}");
+            assert!(
+                !s.starts_with("//") && !s.starts_with("\\\\"),
+                "unexpected UNC path: {s}"
+            );
         }
     }
 
     #[test]
     fn resolve_tool_path_skips_unc_and_urls() {
         let started = std::time::Instant::now();
-        assert_eq!(resolve_tool_path("//example.com/share"), "//example.com/share");
-        assert_eq!(resolve_tool_path("https://owasp.org/top10"), "https://owasp.org/top10");
+        assert_eq!(
+            resolve_tool_path("//example.com/share"),
+            "//example.com/share"
+        );
+        assert_eq!(
+            resolve_tool_path("https://owasp.org/top10"),
+            "https://owasp.org/top10"
+        );
         assert!(started.elapsed() < std::time::Duration::from_millis(200));
     }
 }

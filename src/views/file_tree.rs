@@ -18,11 +18,7 @@ use std::rc::Rc;
 /// Normalized path key (forward slashes, lowercase on Windows) for diff-badge matching.
 fn normalize_path_key(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
-    if cfg!(windows) {
-        s.to_lowercase()
-    } else {
-        s
-    }
+    if cfg!(windows) { s.to_lowercase() } else { s }
 }
 
 /// Snapshot of files with active `Pending` diffs so the file tree can display
@@ -215,15 +211,13 @@ pub fn file_tree_panel(
                     left: 0.,
                 }))
                 .child(
-                    ui::row(6.)
-                        .width(Size::flex(1.))
-                        .child(
-                            label()
-                                .text(format!("📁 {}", file_tree::display_name(&dir)))
-                                .color(c.text_primary)
-                                .font_size(13.)
-                                .font_weight(FontWeight::BOLD),
-                        ),
+                    ui::row(6.).width(Size::flex(1.)).child(
+                        label()
+                            .text(format!("📁 {}", file_tree::display_name(&dir)))
+                            .color(c.text_primary)
+                            .font_size(13.)
+                            .font_weight(FontWeight::BOLD),
+                    ),
                 )
                 .child(
                     rect()
@@ -324,12 +318,7 @@ pub fn file_tree_panel(
                 .height(Size::flex(1.))
                 .padding(6.)
                 .child(
-                    ScrollView::new().child(
-                        rect()
-                            .width(Size::fill())
-                            .spacing(1.)
-                            .children(rows),
-                    ),
+                    ScrollView::new().child(rect().width(Size::fill()).spacing(1.).children(rows)),
                 ),
         )
 }

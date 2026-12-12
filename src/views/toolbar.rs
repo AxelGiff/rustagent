@@ -57,27 +57,21 @@ pub fn app_toolbar(
             ui::row(8.)
                 .child(ui::title("RustAgent", &c).font_size(15.))
                 .maybe_child((!is_sidebar_open).then(|| {
-                    ui::btn_sm(
-                        "▶ Explorateur",
-                        Tone::Primary,
-                        &c,
-                        move |_| {
-                            *sidebar_toggle.write() = true;
-                        },
-                    )
+                    ui::btn_sm("▶ Explorateur", Tone::Primary, &c, move |_| {
+                        *sidebar_toggle.write() = true;
+                    })
                 }))
                 .maybe_child((!is_dashboard_open).then(|| {
-                    ui::btn_sm(
-                        "🎛 Dashboard",
-                        Tone::Primary,
-                        &c,
-                        move |_| {
-                            *dashboard_toggle.write() = true;
-                        },
-                    )
+                    ui::btn_sm("🎛 Dashboard", Tone::Primary, &c, move |_| {
+                        *dashboard_toggle.write() = true;
+                    })
                 }))
                 .child(ui::btn_sm(
-                    if is_comp { "Mode Compagnon" } else { "Mode Classique" },
+                    if is_comp {
+                        "Mode Compagnon"
+                    } else {
+                        "Mode Classique"
+                    },
                     Tone::Subtle,
                     &c,
                     move |_| {
@@ -97,35 +91,30 @@ pub fn app_toolbar(
             theme_items,
             &c,
         ))
-        .child(ui::btn_sm(
-            "Paramètres",
-            Tone::Neutral,
-            &c,
-            {
-                let available_models = available_models;
-                let models_loading = models_loading;
-                let mut show_settings = show_settings;
-                move |_| {
-                    *show_settings.write() = true;
-                    if available_models.read().is_empty() {
-                        let cfg = config::ApiKeyConfig::load();
-                        let ep = cfg
-                            .endpoint
-                            .unwrap_or_else(|| crate::agent::ALBERT_ENDPOINT.to_string());
-                        let k = cfg.key;
-                        let mut am = available_models.clone();
-                        let mut ml = models_loading.clone();
-                        *ml.write() = true;
-                        spawn(async move {
-                            if let Ok(m) = api::fetch_models(&ep, &k).await {
-                                *am.write() = m;
-                            }
-                            *ml.write() = false;
-                        });
-                    }
+        .child(ui::btn_sm("Paramètres", Tone::Neutral, &c, {
+            let available_models = available_models;
+            let models_loading = models_loading;
+            let mut show_settings = show_settings;
+            move |_| {
+                *show_settings.write() = true;
+                if available_models.read().is_empty() {
+                    let cfg = config::ApiKeyConfig::load();
+                    let ep = cfg
+                        .endpoint
+                        .unwrap_or_else(|| crate::agent::ALBERT_ENDPOINT.to_string());
+                    let k = cfg.key;
+                    let mut am = available_models.clone();
+                    let mut ml = models_loading.clone();
+                    *ml.write() = true;
+                    spawn(async move {
+                        if let Ok(m) = api::fetch_models(&ep, &k).await {
+                            *am.write() = m;
+                        }
+                        *ml.write() = false;
+                    });
                 }
-            },
-        ))
+            }
+        }))
         .child(ui::btn_sm(
             "Effacer le chat",
             Tone::Neutral,
@@ -133,11 +122,8 @@ pub fn app_toolbar(
             move |_| on_clear_chat(),
         ))
         .maybe_child((!is_comp).then(|| {
-            ui::btn_sm(
-                "Reset Terminal",
-                Tone::Neutral,
-                &c,
-                move |_| on_reset_terminal(),
-            )
+            ui::btn_sm("Reset Terminal", Tone::Neutral, &c, move |_| {
+                on_reset_terminal()
+            })
         }))
 }

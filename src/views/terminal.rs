@@ -39,10 +39,7 @@ pub fn normalize_osc7_path(raw: std::path::PathBuf) -> std::path::PathBuf {
             return std::path::PathBuf::from(format!("{}:{}", drive, &trimmed[2..]));
         }
         // Format `c/Users/...` (sans slash initial, lettre de lecteur à l'index 0)
-        if bytes.len() >= 2
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b'/'
-        {
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b'/' {
             let drive = (bytes[0] as char).to_ascii_uppercase();
             return std::path::PathBuf::from(format!("{}:{}", drive, &trimmed[1..]));
         }
@@ -120,7 +117,7 @@ pub fn terminal_panel(
     let is_t1_active = active_tab_val == TerminalViewTab::Shell(0);
 
     let handle_for_clear = handle.clone();
-    let secondary_for_clear = secondary_terminals.clone();
+    let secondary_for_clear = secondary_terminals;
 
     rect()
         .expanded()
@@ -151,62 +148,128 @@ pub fn terminal_panel(
                         ui::clickable(
                             rect()
                                 .padding(Gaps::new(2., 8., 2., 8.))
-                                .background(if is_t1_active { c.surface_secondary } else { c.surface_primary })
+                                .background(if is_t1_active {
+                                    c.surface_secondary
+                                } else {
+                                    c.surface_primary
+                                })
                                 .corner_radius(3.)
-                                .border(Border::new().fill(if is_t1_active { c.primary } else { Color::TRANSPARENT }).width(1.))
+                                .border(
+                                    Border::new()
+                                        .fill(if is_t1_active {
+                                            c.primary
+                                        } else {
+                                            Color::TRANSPARENT
+                                        })
+                                        .width(1.),
+                                )
                                 .on_press(move |_| {
                                     *active_tab.write() = TerminalViewTab::Shell(0);
                                 })
                                 .child(
                                     ui::row(5.)
-                                        .child(label().text(">_").color(if is_t1_active { c.primary } else { c.text_secondary }).font_size(10.))
-                                        .child(ui::mono("Terminal 1", 11., if is_t1_active { c.text_primary } else { c.text_secondary })),
+                                        .child(
+                                            label()
+                                                .text(">_")
+                                                .color(if is_t1_active {
+                                                    c.primary
+                                                } else {
+                                                    c.text_secondary
+                                                })
+                                                .font_size(10.),
+                                        )
+                                        .child(ui::mono(
+                                            "Terminal 1",
+                                            11.,
+                                            if is_t1_active {
+                                                c.text_primary
+                                            } else {
+                                                c.text_secondary
+                                            },
+                                        )),
                                 ),
                         )
-                    }
+                    },
                 )
                 // Onglets supplémentaires créés dynamiquement via '+'
                 .children(
-                    secondary_terminals.read().iter().enumerate().map(|(idx, _)| {
-                        let term_num = idx + 2;
-                        let is_active = active_tab_val == TerminalViewTab::Shell(idx + 1);
-                        let mut active_tab_sel = active_tab;
-                        let mut secondary_terminals_del = secondary_terminals;
-                        let mut active_tab_del = active_tab;
+                    secondary_terminals
+                        .read()
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, _)| {
+                            let term_num = idx + 2;
+                            let is_active = active_tab_val == TerminalViewTab::Shell(idx + 1);
+                            let mut active_tab_sel = active_tab;
+                            let mut secondary_terminals_del = secondary_terminals;
+                            let mut active_tab_del = active_tab;
 
-                        ui::clickable(
-                            rect()
-                                .padding(Gaps::new(2., 8., 2., 8.))
-                                .background(if is_active { c.surface_secondary } else { c.surface_primary })
-                                .corner_radius(3.)
-                                .border(Border::new().fill(if is_active { c.primary } else { Color::TRANSPARENT }).width(1.))
-                                .horizontal()
-                                .cross_align(Alignment::Center)
-                                .spacing(6.)
-                                .on_press(move |_| {
-                                    *active_tab_sel.write() = TerminalViewTab::Shell(idx + 1);
-                                })
-                                .child(
-                                    ui::row(4.)
-                                        .child(label().text(">_").color(if is_active { c.primary } else { c.text_secondary }).font_size(10.))
-                                        .child(ui::mono(format!("Terminal {}", term_num), 11., if is_active { c.text_primary } else { c.text_secondary })),
-                                )
-                                .child(
-                                    ui::clickable(
+                            ui::clickable(
+                                rect()
+                                    .padding(Gaps::new(2., 8., 2., 8.))
+                                    .background(if is_active {
+                                        c.surface_secondary
+                                    } else {
+                                        c.surface_primary
+                                    })
+                                    .corner_radius(3.)
+                                    .border(
+                                        Border::new()
+                                            .fill(if is_active {
+                                                c.primary
+                                            } else {
+                                                Color::TRANSPARENT
+                                            })
+                                            .width(1.),
+                                    )
+                                    .horizontal()
+                                    .cross_align(Alignment::Center)
+                                    .spacing(6.)
+                                    .on_press(move |_| {
+                                        *active_tab_sel.write() = TerminalViewTab::Shell(idx + 1);
+                                    })
+                                    .child(
+                                        ui::row(4.)
+                                            .child(
+                                                label()
+                                                    .text(">_")
+                                                    .color(if is_active {
+                                                        c.primary
+                                                    } else {
+                                                        c.text_secondary
+                                                    })
+                                                    .font_size(10.),
+                                            )
+                                            .child(ui::mono(
+                                                format!("Terminal {}", term_num),
+                                                11.,
+                                                if is_active {
+                                                    c.text_primary
+                                                } else {
+                                                    c.text_secondary
+                                                },
+                                            )),
+                                    )
+                                    .child(ui::clickable(
                                         rect()
                                             .padding(Gaps::new(1., 4., 1., 4.))
                                             .on_press(move |_| {
                                                 let mut list = secondary_terminals_del.write();
                                                 if idx < list.len() {
                                                     list.remove(idx);
-                                                    *active_tab_del.write() = TerminalViewTab::Shell(0);
+                                                    *active_tab_del.write() =
+                                                        TerminalViewTab::Shell(0);
                                                 }
                                             })
-                                            .child(label().text("✕").color(c.text_placeholder).font_size(9.)),
-                                    )
-                                ),
-                        )
-                    })
+                                            .child(
+                                                label()
+                                                    .text("✕")
+                                                    .color(c.text_placeholder)
+                                                    .font_size(9.),
+                                            ),
+                                    )),
+                            )
+                        }),
                 )
                 .child(
                     // Bouton + pour ouvrir un nouveau shell
@@ -229,7 +292,7 @@ pub fn terminal_panel(
                                 })
                                 .child(label().text("+").color(c.text_primary).font_size(12.)),
                         )
-                    }
+                    },
                 )
                 .child(ui::spacer())
                 .child(
@@ -240,44 +303,52 @@ pub fn terminal_panel(
                             .background(c.surface_secondary)
                             .corner_radius(3.)
                             .border(Border::new().fill(c.border).width(1.))
-                            .on_press(move |_| {
-                                match active_tab_val {
-                                    TerminalViewTab::Shell(0) => {
-                                        if let Some(h) = handle_for_clear.read().clone() {
-                                            let _ = h.write_key(&Key::Character("l".into()), Modifiers::CONTROL);
-                                        }
+                            .on_press(move |_| match active_tab_val {
+                                TerminalViewTab::Shell(0) => {
+                                    if let Some(h) = handle_for_clear.read().clone() {
+                                        let _ = h.write_key(
+                                            &Key::Character("l".into()),
+                                            Modifiers::CONTROL,
+                                        );
                                     }
-                                    TerminalViewTab::Shell(idx) => {
-                                        let list = secondary_for_clear.read();
-                                        if let Some(h) = list.get(idx - 1) {
-                                            let _ = h.write_key(&Key::Character("l".into()), Modifiers::CONTROL);
-                                        }
+                                }
+                                TerminalViewTab::Shell(idx) => {
+                                    let list = secondary_for_clear.read();
+                                    if let Some(h) = list.get(idx - 1) {
+                                        let _ = h.write_key(
+                                            &Key::Character("l".into()),
+                                            Modifiers::CONTROL,
+                                        );
                                     }
                                 }
                             })
                             .child(ui::mono("Clear", 10.5, c.text_secondary)),
-                    )
+                    ),
                 ),
         )
-        .child(
-            match active_tab_val {
-                TerminalViewTab::Shell(0) => {
-                    if let Some(h) = handle.read().clone() {
-                        render_single_terminal(h, a11y_id, &c, dimensions, click_origin)
-                    } else {
-                        rect().padding(12.).child(ui::mono("Terminal 1 arrêté.", 12., c.text_secondary)).into_element()
-                    }
-                }
-                TerminalViewTab::Shell(idx) => {
-                    let list = secondary_terminals.read();
-                    if let Some(h) = list.get(idx - 1).cloned() {
-                        render_single_terminal(h, a11y_id, &c, dimensions, click_origin)
-                    } else {
-                        rect().padding(12.).child(ui::mono("Terminal non disponible.", 12., c.text_secondary)).into_element()
-                    }
+        .child(match active_tab_val {
+            TerminalViewTab::Shell(0) => {
+                if let Some(h) = handle.read().clone() {
+                    render_single_terminal(h, a11y_id, &c, dimensions, click_origin)
+                } else {
+                    rect()
+                        .padding(12.)
+                        .child(ui::mono("Terminal 1 arrêté.", 12., c.text_secondary))
+                        .into_element()
                 }
             }
-        )
+            TerminalViewTab::Shell(idx) => {
+                let list = secondary_terminals.read();
+                if let Some(h) = list.get(idx - 1).cloned() {
+                    render_single_terminal(h, a11y_id, &c, dimensions, click_origin)
+                } else {
+                    rect()
+                        .padding(12.)
+                        .child(ui::mono("Terminal non disponible.", 12., c.text_secondary))
+                        .into_element()
+                }
+            }
+        })
 }
 
 /// Renders a single active terminal shell instance.
@@ -388,20 +459,15 @@ fn render_single_terminal(
                     }
                 })
                 .on_key_down(move |e: Event<KeyboardEventData>| {
-                    let ctrl_shift =
-                        e.modifiers.contains(Modifiers::CONTROL | Modifiers::SHIFT);
+                    let ctrl_shift = e.modifiers.contains(Modifiers::CONTROL | Modifiers::SHIFT);
 
                     match &e.key {
-                        Key::Character(ch)
-                            if ctrl_shift && ch.eq_ignore_ascii_case("c") =>
-                        {
+                        Key::Character(ch) if ctrl_shift && ch.eq_ignore_ascii_case("c") => {
                             if let Some(text) = handle.get_selected_text() {
                                 let _ = Clipboard::set(text);
                             }
                         }
-                        Key::Character(ch)
-                            if ctrl_shift && ch.eq_ignore_ascii_case("v") =>
-                        {
+                        Key::Character(ch) if ctrl_shift && ch.eq_ignore_ascii_case("v") => {
                             if let Ok(text) = Clipboard::get() {
                                 let _ = handle.paste(&text);
                             }

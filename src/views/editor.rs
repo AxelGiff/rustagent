@@ -85,83 +85,90 @@ pub fn code_editor_panel(
     let has_plan = plan_path.is_file();
 
     let run_audit_verify = {
+        let mut audit_running = audit_running.clone();
+        let mut audit_result = audit_result.clone();
+        let dir_clone = dir.clone();
+        move |_| {
+            *audit_running.write() = true;
+            *audit_result.write() = None;
+            let dir_str = dir_clone.to_string_lossy().to_string();
             let mut audit_running = audit_running.clone();
             let mut audit_result = audit_result.clone();
-            let dir_clone = dir.clone();
-            move |_| {
-                *audit_running.write() = true;
-                *audit_result.write() = None;
-                let dir_str = dir_clone.to_string_lossy().to_string();
-                let mut audit_running = audit_running.clone();
-                let mut audit_result = audit_result.clone();
-                spawn(async move {
-                    let report = crate::tools::run_verification(Some(&dir_str)).await;
-                    *audit_result.write() = Some(report);
-                    *audit_running.write() = false;
-                });
-            }
-        };
-
-        let dir_for_vscode = dir.clone();
-        let open_dir_in_vscode = move |_| {
-            crate::platform::open_in_vscode(&dir_for_vscode, None);
-        };
-
-        let plan_for_vscode = plan_path.clone();
-        let open_plan_in_vscode = move |_| {
-            crate::platform::open_in_vscode(&plan_for_vscode, None);
-        };
-
-        let on_prompt_audit = on_quick_prompt.clone();
-        let on_prompt_fix = on_quick_prompt.clone();
-        let on_prompt_refactor = on_quick_prompt.clone();
-        let dir_display_audit = dir_display.clone();
-        let dir_display_refactor = dir_display.clone();
-
-        let project_name = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| dir_display.clone());
-
-        let on_prompt_plan = on_quick_prompt.clone();
-
-        let (_stack_lang, stack_build, stack_cmd) = detect_project_stack(&dir);
-
-        let msg_list = messages.read();
-        let msg_count = msg_list.len();
-        let user_msgs = msg_list.iter().filter(|m| m.role == crate::types::Role::User).count();
-        let ai_msgs = msg_count.saturating_sub(user_msgs);
-        let total_chars: usize = msg_list.iter().map(|m| m.content.len()).sum();
-
-        let pinned_list = context_paths.read();
-        let pinned_count = pinned_list.len();
-        let mut pinned_bytes: usize = 0;
-        for p in pinned_list.iter() {
-            if let Ok(meta) = std::fs::metadata(p) {
-                pinned_bytes += meta.len().min(100_000) as usize;
-            }
+            spawn(async move {
+                let report = crate::tools::run_verification(Some(&dir_str)).await;
+                *audit_result.write() = Some(report);
+                *audit_running.write() = false;
+            });
         }
+    };
 
-        let est_tokens: usize = if msg_count == 0 && pinned_count == 0 {
-            0
-        } else {
-            ((total_chars + pinned_bytes) / 4) + 350
-        };
+    let dir_for_vscode = dir.clone();
+    let open_dir_in_vscode = move |_| {
+        crate::platform::open_in_vscode(&dir_for_vscode, None);
+    };
 
-        const MAX_CONTEXT_TOKENS: usize = 64_000;
-        let usage_pct = ((est_tokens as f32 / MAX_CONTEXT_TOKENS as f32) * 100.0).clamp(0.0, 100.0);
+    let plan_for_vscode = plan_path.clone();
+    let open_plan_in_vscode = move |_| {
+        crate::platform::open_in_vscode(&plan_for_vscode, None);
+    };
 
-        let (status_label, status_tone, bar_color) = if usage_pct < 40.0 {
-            ("Optimal", Tone::Success, Color::from_rgb(34, 197, 94))
-        } else if usage_pct < 75.0 {
-            ("Modéré", Tone::Warning, Color::from_rgb(245, 158, 11))
-        } else {
-            ("Critique / Excédé", Tone::Danger, Color::from_rgb(239, 68, 68))
-        };
+    let on_prompt_audit = on_quick_prompt.clone();
+    let on_prompt_fix = on_quick_prompt.clone();
+    let on_prompt_refactor = on_quick_prompt.clone();
+    let dir_display_audit = dir_display.clone();
+    let dir_display_refactor = dir_display.clone();
 
-        let context_tracker_card = {
-            let mut on_clear = on_clear_chat.clone();
-            ui::card(&c)
+    let project_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| dir_display.clone());
+
+    let on_prompt_plan = on_quick_prompt.clone();
+
+    let (_stack_lang, stack_build, stack_cmd) = detect_project_stack(&dir);
+
+    let msg_list = messages.read();
+    let msg_count = msg_list.len();
+    let user_msgs = msg_list
+        .iter()
+        .filter(|m| m.role == crate::types::Role::User)
+        .count();
+    let ai_msgs = msg_count.saturating_sub(user_msgs);
+    let total_chars: usize = msg_list.iter().map(|m| m.content.len()).sum();
+
+    let pinned_list = context_paths.read();
+    let pinned_count = pinned_list.len();
+    let mut pinned_bytes: usize = 0;
+    for p in pinned_list.iter() {
+        if let Ok(meta) = std::fs::metadata(p) {
+            pinned_bytes += meta.len().min(100_000) as usize;
+        }
+    }
+
+    let est_tokens: usize = if msg_count == 0 && pinned_count == 0 {
+        0
+    } else {
+        ((total_chars + pinned_bytes) / 4) + 350
+    };
+
+    const MAX_CONTEXT_TOKENS: usize = 64_000;
+    let usage_pct = ((est_tokens as f32 / MAX_CONTEXT_TOKENS as f32) * 100.0).clamp(0.0, 100.0);
+
+    let (status_label, status_tone, bar_color) = if usage_pct < 40.0 {
+        ("Optimal", Tone::Success, Color::from_rgb(34, 197, 94))
+    } else if usage_pct < 75.0 {
+        ("Modéré", Tone::Warning, Color::from_rgb(245, 158, 11))
+    } else {
+        (
+            "Critique / Excédé",
+            Tone::Danger,
+            Color::from_rgb(239, 68, 68),
+        )
+    };
+
+    let context_tracker_card = {
+        let mut on_clear = on_clear_chat.clone();
+        ui::card(&c)
                 .child(
                     ui::row_fill(6.)
                         .child(
@@ -241,9 +248,9 @@ pub fn code_editor_panel(
                             },
                         ),
                 )
-        };
+    };
 
-        return rect()
+    return rect()
             .expanded()
             .content(Content::Flex)
             .background(c.background)
@@ -511,7 +518,7 @@ pub fn code_editor_panel(
                         ),
                     ),
             )
-            .into_element()
+            .into_element();
 }
 
 /// Helper function to create a clean CodeEditorData without stale AST nodes from previous files.

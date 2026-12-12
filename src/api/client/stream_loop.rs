@@ -202,30 +202,37 @@ where
         let allow_tools = has_tools;
 
         // Évalue la saturation réelle de la fenêtre de contexte (sur 64k tokens max).
-        let current_chars: usize = messages.iter().map(|m| {
-            m.content.as_deref().map(|s| s.len()).unwrap_or(0)
-                + m.tool_calls.as_ref().map(|tc| tc.iter().map(|c| c.function.arguments.len()).sum()).unwrap_or(0)
-        }).sum();
+        let current_chars: usize = messages
+            .iter()
+            .map(|m| {
+                m.content.as_deref().map(|s| s.len()).unwrap_or(0)
+                    + m.tool_calls
+                        .as_ref()
+                        .map(|tc| tc.iter().map(|c| c.function.arguments.len()).sum())
+                        .unwrap_or(0)
+            })
+            .sum();
         let est_context_tokens = current_chars / 4;
 
         // Le budget de lecture s'adapte dynamiquement à la mémoire réellement disponible :
         // Tant que le contexte est optimal (< 35k tokens, soit < 55%), l'agent dispose d'une marge
         // confortable pour inspecter tous les fichiers nécessaires au refactoring (imports, composants).
-        let (max_read_turns, max_read_calls_per_turn, max_total_read_calls) = if est_context_tokens < 35_000 {
-            if intent.audit_intent {
-                (6usize, 10usize, 30usize)
-            } else if intent.applying_previous_plan {
-                (4usize, 8usize, 20usize)
+        let (max_read_turns, max_read_calls_per_turn, max_total_read_calls) =
+            if est_context_tokens < 35_000 {
+                if intent.audit_intent {
+                    (6usize, 10usize, 30usize)
+                } else if intent.applying_previous_plan {
+                    (4usize, 8usize, 20usize)
+                } else {
+                    (4usize, 8usize, 25usize)
+                }
+            } else if est_context_tokens < 48_000 {
+                // Contexte modéré (55-75%) : resserrement pour préserver la mémoire
+                (2usize, 4usize, 12usize)
             } else {
-                (4usize, 8usize, 25usize)
-            }
-        } else if est_context_tokens < 48_000 {
-            // Contexte modéré (55-75%) : resserrement pour préserver la mémoire
-            (2usize, 4usize, 12usize)
-        } else {
-            // Contexte critique (> 75%) : restriction stricte pour éviter la troncature
-            (1usize, 2usize, 4usize)
-        };
+                // Contexte critique (> 75%) : restriction stricte pour éviter la troncature
+                (1usize, 2usize, 4usize)
+            };
 
         // Dès que le budget d'exploration est atteint,
         // on retire les outils d'exploration (`read_file`, `list_directory`, `search_files`, `run_command`)
@@ -408,7 +415,8 @@ where
                         return Ok(accumulated_content);
                     }
                     return Err(
-                        "Délai d'attente dépassé lors de la connexion à l'API Albert (30s).".to_string()
+                        "Délai d'attente dépassé lors de la connexion à l'API Albert (30s)."
+                            .to_string(),
                     );
                 }
             }
@@ -434,7 +442,10 @@ where
                 if !accumulated_content.trim().is_empty() || acc.has_tool_calls() {
                     break 'stream_loop;
                 }
-                return Err("Délai d'attente dépassé : l'API Albert ne répond plus (timeout 60s).".to_string());
+                return Err(
+                    "Délai d'attente dépassé : l'API Albert ne répond plus (timeout 60s)."
+                        .to_string(),
+                );
             }
 
             let next = tokio::select! {
@@ -463,7 +474,9 @@ where
                     }
                 }
             };
-            let Some(chunk_res) = next else { break 'stream_loop; };
+            let Some(chunk_res) = next else {
+                break 'stream_loop;
+            };
             let bytes = match chunk_res {
                 Ok(b) => b,
                 Err(e) => {
@@ -495,11 +508,7 @@ where
                 let line = buffer[..pos].trim().to_string();
                 buffer = buffer[pos + 1..].to_string();
 
-                let data_opt = if let Some(rest) = line.strip_prefix("data:") {
-                    Some(rest.trim())
-                } else {
-                    None
-                };
+                let data_opt = line.strip_prefix("data:").map(|rest| rest.trim());
 
                 if let Some(data) = data_opt {
                     if data == "[DONE]" {
@@ -599,7 +608,12 @@ where
                 );
                 let is_list_call = call.function.name == "list_directory";
 
-                if intent.audit_intent && matches!(call.function.name.as_str(), "write_file" | "edit_file" | "write_plan") {
+                if intent.audit_intent
+                    && matches!(
+                        call.function.name.as_str(),
+                        "write_file" | "edit_file" | "write_plan"
+                    )
+                {
                     messages.push(ChatMessage {
                         role: "tool".to_string(),
                         content: Some("⚠️ MODE AUDIT ACTIF (Lecture seule) : Tu es en mode audit. Tu ne dois créer ni modifier AUCUN fichier sur le disque ni dans plan.md. Rédige ton rapport d'audit directement en Markdown dans ta réponse pour l'utilisateur dans la conversation.".to_string()),
@@ -615,9 +629,15 @@ where
                         || total_read_calls >= max_total_read_calls)
                 {
                     let warning = if intent.audit_intent {
-                        format!("⚠️ BUDGET D'EXPLORATION ATTEINT ({} lectures max) : Tu as suffisamment exploré les fichiers. Rédige MAINTENANT ton rapport d'audit complet en Markdown directement dans ta réponse pour l'utilisateur dans la conversation (ne crée aucun fichier sur le disque).", max_total_read_calls)
+                        format!(
+                            "⚠️ BUDGET D'EXPLORATION ATTEINT ({} lectures max) : Tu as suffisamment exploré les fichiers. Rédige MAINTENANT ton rapport d'audit complet en Markdown directement dans ta réponse pour l'utilisateur dans la conversation (ne crée aucun fichier sur le disque).",
+                            max_total_read_calls
+                        )
                     } else {
-                        format!("⚠️ BUDGET D'EXPLORATION ATTEINT ({} lectures max) : N'appelle plus d'outils de lecture/recherche/commande. Passe MAINTENANT à l'écriture (`edit_file` pour une modification ciblée, `write_file` pour un nouveau fichier) ou à `verify_project`.", max_total_read_calls)
+                        format!(
+                            "⚠️ BUDGET D'EXPLORATION ATTEINT ({} lectures max) : N'appelle plus d'outils de lecture/recherche/commande. Passe MAINTENANT à l'écriture (`edit_file` pour une modification ciblée, `write_file` pour un nouveau fichier) ou à `verify_project`.",
+                            max_total_read_calls
+                        )
                     };
                     messages.push(ChatMessage {
                         role: "tool".to_string(),
@@ -626,7 +646,10 @@ where
                         tool_call_id: Some(call.id.clone()),
                         name: Some(call.function.name.clone()),
                     });
-                    let skip_notice = format!("\n\n⚙️ `{}` ⏭️ — budget d'exploration atteint (passage direct à l'action)\n\n", call.function.name);
+                    let skip_notice = format!(
+                        "\n\n⚙️ `{}` ⏭️ — budget d'exploration atteint (passage direct à l'action)\n\n",
+                        call.function.name
+                    );
                     accumulated_content.push_str(&skip_notice);
                     on_chunk(&skip_notice);
                     continue;
@@ -643,8 +666,14 @@ where
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
                     let resolved = crate::tools::resolve_tool_path(raw_p);
-                    let start_l = args.get("start_line").or_else(|| args.get("from_line")).and_then(|v| v.as_u64());
-                    let end_l = args.get("end_line").or_else(|| args.get("to_line")).and_then(|v| v.as_u64());
+                    let start_l = args
+                        .get("start_line")
+                        .or_else(|| args.get("from_line"))
+                        .and_then(|v| v.as_u64());
+                    let end_l = args
+                        .get("end_line")
+                        .or_else(|| args.get("to_line"))
+                        .and_then(|v| v.as_u64());
                     let key = (resolved.clone(), start_l, end_l);
                     if !resolved.is_empty() && read_files_cache.contains(&key) {
                         messages.push(ChatMessage {
@@ -662,7 +691,10 @@ where
                     Some(key)
                 } else {
                     if matches!(call.function.name.as_str(), "write_file" | "edit_file")
-                        && let Some(raw_p) = args.get("path").or_else(|| args.get("file")).and_then(|v| v.as_str())
+                        && let Some(raw_p) = args
+                            .get("path")
+                            .or_else(|| args.get("file"))
+                            .and_then(|v| v.as_str())
                     {
                         let resolved = crate::tools::resolve_tool_path(raw_p);
                         read_files_cache.retain(|(p, _, _)| p != &resolved);

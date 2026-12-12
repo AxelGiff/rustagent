@@ -79,13 +79,10 @@ impl ApiKeyConfig {
         }
 
         // Ignore any leftover non-Albert model or endpoint in config.toml
-        let model = file_cfg
-            .as_ref()
-            .and_then(|c| c.model.clone())
-            .filter(|m| {
-                let lower = m.trim().to_lowercase();
-                !lower.is_empty() && !lower.starts_with("gemini") && !lower.starts_with("gpt")
-            });
+        let model = file_cfg.as_ref().and_then(|c| c.model.clone()).filter(|m| {
+            let lower = m.trim().to_lowercase();
+            !lower.is_empty() && !lower.starts_with("gemini") && !lower.starts_with("gpt")
+        });
 
         let endpoint = file_cfg
             .as_ref()
@@ -135,7 +132,8 @@ impl ApiKeyConfig {
         };
         let content = toml::to_string_pretty(&config)
             .map_err(|e| format!("Failed to serialize config: {}", e))?;
-        std::fs::write(&path, content).map_err(|e| format!("Failed to write config file: {}", e))?;
+        std::fs::write(&path, content)
+            .map_err(|e| format!("Failed to write config file: {}", e))?;
 
         #[cfg(unix)]
         {

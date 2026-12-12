@@ -5,9 +5,7 @@ use crate::views::ui;
 use bytes::Bytes;
 use freya::clipboard::Clipboard;
 use freya::prelude::*;
-use freya::text_edit::{
-    EditableConfig, EditableEvent, EditorLine, TextEditor, use_editable,
-};
+use freya::text_edit::{EditableConfig, EditableEvent, EditorLine, TextEditor, use_editable};
 use std::borrow::Cow;
 
 /// Computes the vertical height for the chat input box based on newlines and wrapping.
@@ -164,11 +162,15 @@ fn copy_button(
                 *copied_id.write() = Some(key_for_click.clone());
             })
             .child(
-                SvgViewer::new(Bytes::from_static(if is_copied { CHECK_SVG } else { COPY_SVG }))
-                    .width(Size::px(13.))
-                    .height(Size::px(13.))
-                    .show_loader(false)
-                    .color(icon_color),
+                SvgViewer::new(Bytes::from_static(if is_copied {
+                    CHECK_SVG
+                } else {
+                    COPY_SVG
+                }))
+                .width(Size::px(13.))
+                .height(Size::px(13.))
+                .show_loader(false)
+                .color(icon_color),
             ),
     )
     .into_element()
@@ -235,7 +237,11 @@ fn render_command_strip(
     c: &ColorsSheet,
     copied_id: State<Option<String>>,
 ) -> Element {
-    let cmd = raw_line.trim().strip_prefix("$ ").unwrap_or(raw_line).trim();
+    let cmd = raw_line
+        .trim()
+        .strip_prefix("$ ")
+        .unwrap_or(raw_line)
+        .trim();
     rect()
         .width(Size::fill())
         .horizontal()
@@ -266,13 +272,10 @@ fn is_table_row(trimmed: &str) -> bool {
 
 fn is_table_separator(trimmed: &str) -> bool {
     is_table_row(trimmed)
-        && trimmed
-            .trim_matches('|')
-            .split('|')
-            .all(|cell| {
-                let s = cell.trim();
-                !s.is_empty() && s.chars().all(|ch| ch == '-' || ch == ':' || ch == ' ')
-            })
+        && trimmed.trim_matches('|').split('|').all(|cell| {
+            let s = cell.trim();
+            !s.is_empty() && s.chars().all(|ch| ch == '-' || ch == ':' || ch == ' ')
+        })
 }
 
 fn split_table_cells(trimmed: &str) -> Vec<String> {
@@ -400,10 +403,7 @@ fn parse_markdown_blocks(text: &str) -> Vec<MdBlock> {
             continue;
         }
 
-        if is_table_row(trimmed)
-            && i + 1 < lines.len()
-            && is_table_separator(lines[i + 1].trim())
-        {
+        if is_table_row(trimmed) && i + 1 < lines.len() && is_table_separator(lines[i + 1].trim()) {
             flush_text_section(&mut blocks, &mut text_buf);
             let mut table_rows = vec![split_table_cells(trimmed)];
             i += 2;
@@ -627,7 +627,11 @@ pub fn render_user_message_content(
         render_selectable_markdown(msg_idx, text, text_color, c, copied_id)
     } else {
         selectable_with_cursor()
-            .span(Span::new(text.to_string()).font_size(13.5).color(text_color))
+            .span(
+                Span::new(text.to_string())
+                    .font_size(13.5)
+                    .color(text_color),
+            )
             .into_element()
     }
 }
@@ -673,8 +677,7 @@ impl Component for AutoGrowChatInput {
         let mut area = use_state(Area::default);
         let mut hovering = use_state(|| false);
         let mut is_dragging = use_state(|| false);
-        let mut editable =
-            use_editable(|| self.value.read().to_string(), EditableConfig::new);
+        let mut editable = use_editable(|| self.value.read().to_string(), EditableConfig::new);
         let mut value = self.value.clone();
 
         if *value.read() != editable.editor().read().committed_text() {
@@ -901,7 +904,9 @@ impl Component for AutoGrowChatInput {
                                 if editor.has_preedit() {
                                     let (b, p, a) = editor.preedit_text_segments();
                                     el.span(b)
-                                        .span(Span::new(p).text_decoration(TextDecoration::Underline))
+                                        .span(
+                                            Span::new(p).text_decoration(TextDecoration::Underline),
+                                        )
                                         .span(a)
                                 } else {
                                     el.span(editor.rope().to_string())
@@ -925,7 +930,10 @@ mod tests {
         assert_eq!(compute_chat_input_height(""), 40.0);
         assert_eq!(compute_chat_input_height("bonjour"), 40.0);
         let two_lines = compute_chat_input_height("ligne 1\nligne 2");
-        assert!(two_lines > 40.0 && two_lines < 180.0, "two_lines={two_lines}");
+        assert!(
+            two_lines > 40.0 && two_lines < 180.0,
+            "two_lines={two_lines}"
+        );
         let long_single = "a".repeat(160);
         assert!(
             compute_chat_input_height(&long_single) > 40.0,

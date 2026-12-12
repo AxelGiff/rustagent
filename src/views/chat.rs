@@ -512,7 +512,6 @@ pub fn chat_panel(
     });
 
     let mode_segmented_control = {
-        let is_spec_val = is_spec_val;
         rect()
             .horizontal()
             .cross_align(Alignment::Center)
@@ -524,39 +523,67 @@ pub fn chat_panel(
             .child(
                 rect()
                     .padding(Gaps::new(3., 6., 3., 6.))
-                    .background(if !is_spec_val { c.surface_tertiary } else { Color::TRANSPARENT })
+                    .background(if !is_spec_val {
+                        c.surface_tertiary
+                    } else {
+                        Color::TRANSPARENT
+                    })
                     .corner_radius(3.)
                     .on_pointer_enter(|_| Cursor::set(CursorIcon::Pointer))
                     .on_pointer_leave(|_| Cursor::set(CursorIcon::default()))
                     .on_press({
                         let mut is_spec_mode = is_spec_mode.clone();
-                        move |_| { *is_spec_mode.write() = false; }
+                        move |_| {
+                            *is_spec_mode.write() = false;
+                        }
                     })
                     .child(
                         label()
                             .text("Edit")
-                            .color(if !is_spec_val { c.text_primary } else { c.text_secondary })
+                            .color(if !is_spec_val {
+                                c.text_primary
+                            } else {
+                                c.text_secondary
+                            })
                             .font_size(11.5)
-                            .font_weight(if !is_spec_val { FontWeight::BOLD } else { FontWeight::NORMAL }),
+                            .font_weight(if !is_spec_val {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            }),
                     ),
             )
             .child(
                 rect()
                     .padding(Gaps::new(3., 6., 3., 6.))
-                    .background(if is_spec_val { c.primary } else { Color::TRANSPARENT })
+                    .background(if is_spec_val {
+                        c.primary
+                    } else {
+                        Color::TRANSPARENT
+                    })
                     .corner_radius(3.)
                     .on_pointer_enter(|_| Cursor::set(CursorIcon::Pointer))
                     .on_pointer_leave(|_| Cursor::set(CursorIcon::default()))
                     .on_press({
                         let mut is_spec_mode = is_spec_mode.clone();
-                        move |_| { *is_spec_mode.write() = true; }
+                        move |_| {
+                            *is_spec_mode.write() = true;
+                        }
                     })
                     .child(
                         label()
                             .text("Spec")
-                            .color(if is_spec_val { Color::WHITE } else { c.text_secondary })
+                            .color(if is_spec_val {
+                                Color::WHITE
+                            } else {
+                                c.text_secondary
+                            })
                             .font_size(11.5)
-                            .font_weight(if is_spec_val { FontWeight::BOLD } else { FontWeight::NORMAL }),
+                            .font_weight(if is_spec_val {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            }),
                     ),
             )
     };
@@ -720,9 +747,11 @@ pub fn chat_panel(
                             .font_size(12.)
                             .font_weight(FontWeight::BOLD),
                     )
-                    .maybe_child(entry.is_recent.then(|| {
-                        ui::tag("💙 VS Code", Tone::Primary, &c)
-                    }))
+                    .maybe_child(
+                        entry
+                            .is_recent
+                            .then(|| ui::tag("💙 VS Code", Tone::Primary, &c)),
+                    )
                     .child(ui::spacer())
                     .child(ui::muted(entry.rel_path, &c))
                     .into_element()
@@ -824,12 +853,15 @@ pub fn chat_panel(
                     if *diff_review.user_scrolled_up.read() {
                         let mut user_scrolled_btn = diff_review.user_scrolled_up;
                         let mut chat_scroll_btn = diff_review.chat_scroll;
-                        stop_row = stop_row.child(
-                            ui::btn_sm("↓ Suivre", Tone::Primary, &c, move |_| {
+                        stop_row = stop_row.child(ui::btn_sm(
+                            "↓ Suivre",
+                            Tone::Primary,
+                            &c,
+                            move |_| {
                                 *user_scrolled_btn.write() = false;
                                 chat_scroll_btn.scroll_to(ScrollPosition::End, Direction::Vertical);
-                            })
-                        );
+                            },
+                        ));
                     }
                     stop_row.into_element()
                 } else {
@@ -911,23 +943,20 @@ fn compact_tool_lines(raw_lines: Vec<String>) -> Vec<String> {
                 })
                 .collect();
             let preview = if names.len() > 6 {
-                format!(
-                    "{}, +{} autre(s)",
-                    names[..6].join(", "),
-                    names.len() - 6
-                )
+                format!("{}, +{} autre(s)", names[..6].join(", "), names.len() - 6)
             } else {
                 names.join(", ")
             };
             out.push(format!("📖 Lus ({}) : {}", run.len(), preview));
         } else {
-            out.extend(run.drain(..));
+            out.append(run);
         }
         run.clear();
     };
 
     for line in raw_lines {
-        if line.starts_with("⚙️ read_file ") && !line.contains("⏭️") && !line.contains('❌') {
+        if line.starts_with("⚙️ read_file ") && !line.contains("⏭️") && !line.contains('❌')
+        {
             last_was_skip = false;
             read_run.push(line);
             continue;
@@ -1000,10 +1029,10 @@ fn render_ai_message_content(
             }
         }
 
-        let is_transient = !in_code_block
-            && (trimmed.starts_with("⏳ ") || trimmed.starts_with("💭 "));
+        let is_transient =
+            !in_code_block && (trimmed.starts_with("⏳ ") || trimmed.starts_with("💭 "));
         if is_transient {
-            let display = trimmed.replace('`', "").replace('*', "");
+            let display = trimmed.replace(['`', '*'], "");
             if !display.is_empty() {
                 live_status = Some(display);
             }
@@ -1018,7 +1047,7 @@ fn render_ai_message_content(
 
         if is_tool_line {
             live_status = None;
-            let cleaned = trimmed.replace('`', "").replace('*', "");
+            let cleaned = trimmed.replace(['`', '*'], "");
             let short = shorten_workspace_paths(&cleaned, workspace_root);
             if !short.is_empty() {
                 raw_tool_lines.push(short);
@@ -1174,7 +1203,12 @@ fn render_ai_message_content(
                         FontWeight::NORMAL,
                     ),
                     '~' => ("●", c.primary, c.text_primary, FontWeight::BOLD),
-                    _ => ("○", c.text_placeholder, c.text_secondary, FontWeight::NORMAL),
+                    _ => (
+                        "○",
+                        c.text_placeholder,
+                        c.text_secondary,
+                        FontWeight::NORMAL,
+                    ),
                 };
                 ui::row(8.)
                     .cross_align(Alignment::Center)

@@ -4,6 +4,7 @@
 )]
 
 mod agent;
+mod agent_events;
 mod api;
 mod config;
 mod diff;
@@ -19,6 +20,7 @@ mod tools;
 mod types;
 mod views;
 
+use agent_events::{AgentUiEvent, AgentUiEventHandles, spawn_agent_ui_event_loop};
 use freya::prelude::*;
 pub use language::SupportedLanguage;
 use tokio::runtime::Builder;
@@ -40,15 +42,6 @@ fn main() {
                 .with_size(1400., 700.),
         ),
     );
-}
-
-enum AgentUiEvent {
-    Chunk { ai_idx: usize, text: String },
-    Diff(diff::PendingDiff),
-    Done {
-        ai_idx: usize,
-        result: Result<(String, Vec<diff::PendingDiff>), String>,
-    },
 }
 
 fn app() -> impl IntoElement {
@@ -164,16 +157,16 @@ fn app() -> impl IntoElement {
     let open_project = {
         let mut current_dir = current_dir;
         let mut expanded_dirs = expanded_dirs;
-        let terminal_handle = terminal_handle;
         move || {
             let init_dir = current_dir.read().clone();
             let terminal_opt = terminal_handle.read().clone();
             spawn(async move {
-                let picked =
-                    tokio::task::spawn_blocking(move || platform::pick_folder_dialog(Some(&init_dir)))
-                        .await
-                        .ok()
-                        .flatten();
+                let picked = tokio::task::spawn_blocking(move || {
+                    platform::pick_folder_dialog(Some(&init_dir))
+                })
+                .await
+                .ok()
+                .flatten();
                 if let Some(chosen) = picked {
                     expanded_dirs.write().clear();
                     *current_dir.write() = chosen.clone();
@@ -251,7 +244,11 @@ fn app() -> impl IntoElement {
             let cfg = config::ApiKeyConfig {
                 key,
                 model: if model.is_empty() { None } else { Some(model) },
-                endpoint: if endpoint.is_empty() { None } else { Some(endpoint) },
+                endpoint: if endpoint.is_empty() {
+                    None
+                } else {
+                    Some(endpoint)
+                },
                 source: config::KeySource::ConfigFile,
             };
             let val_res = cfg.validate();
@@ -289,97 +286,71 @@ fn app() -> impl IntoElement {
     };
 
     let open_file = {
-        let file_name = file_name;
         move |path: std::path::PathBuf| {
             let mut file_name = file_name;
-            *file_name.write() = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            *file_name.write() = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
             crate::platform::open_in_vscode(&path, None);
         }
     };
 
     let agent_tx = use_hook(|| {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentUiEvent>();
-        let (mut messages_ev, mut pending_diffs_ev, mut center_view_ev, mut is_generating_ev, mut chat_scroll_ev, user_scrolled_ev, mut current_dir_ev, mut expanded_dirs_ev) =
-            (messages, pending_diffs, center_view_mode, is_generating, chat_scroll, user_scrolled_up, current_dir, expanded_dirs);
-        let terminal_for_sync = terminal_handle.read().clone();
-        let mut chunk_cnt = 0usize;
-        spawn(async move {
-            while let Some(ev) = rx.recv().await {
-                match ev {
-                    AgentUiEvent::Chunk { ai_idx, text } => {
-                        if let Some(msg) = messages_ev.write().get_mut(ai_idx) {
-                            msg.content.push_str(&text);
-                        }
-                        chunk_cnt += 1;
-                        if (chunk_cnt % 5 == 0 || text.contains('\n')) && !*user_scrolled_ev.read() {
-                            chat_scroll_ev.scroll_to(ScrollPosition::End, Direction::Vertical);
-                        }
-                    }
-                    AgentUiEvent::Diff(diff) => {
-                        let diff_path = std::path::PathBuf::from(&diff.path);
-                        let cur_root = current_dir_ev.peek().clone();
-                        if !diff_path.starts_with(&cur_root)
-                            && let Some(new_root) = tools::infer_project_root_from_path(&diff_path)
-                            && new_root != cur_root
-                        {
-                            expanded_dirs_ev.write().clear();
-                            *current_dir_ev.write() = new_root.clone();
-                            if let Some(ref term) = terminal_for_sync {
-                                let cmd = platform::cd_command(&new_root);
-                                let _ = term.write(cmd.as_bytes());
-                            }
-                        }
-                        if diff.old_content != diff.new_content {
-                            diff::upsert_diff(&mut pending_diffs_ev.write(), diff);
-                            *center_view_ev.write() = CenterViewMode::Diff;
-                            chat_scroll_ev.scroll_to(ScrollPosition::End, Direction::Vertical);
-                        }
-                    }
-                    AgentUiEvent::Done { ai_idx, result } => {
-                        *is_generating_ev.write() = false;
-                        match result {
-                            Ok((final_response, new_diffs)) => {
-                                let real_diffs: Vec<_> = new_diffs
-                                    .into_iter()
-                                    .filter(|d| d.old_content != d.new_content)
-                                    .collect();
-                                if !real_diffs.is_empty() {
-                                    for d in real_diffs {
-                                        diff::upsert_diff(&mut pending_diffs_ev.write(), d);
-                                    }
-                                    *center_view_ev.write() = CenterViewMode::Diff;
-                                }
-                                if let Some(msg) = messages_ev.write().get_mut(ai_idx) {
-                                    msg.content = final_response;
-                                }
-                            }
-                            Err(friendly) => {
-                                if let Some(msg) = messages_ev.write().get_mut(ai_idx) {
-                                    if msg.content.trim().is_empty() {
-                                        msg.content = format!("⚠️ **Erreur lors de l'appel :**\n\n{}", friendly);
-                                    } else {
-                                        msg.content.push_str(&format!("\n\n⚠️ **Erreur lors de l'appel :**\n\n{}", friendly));
-                                    }
-                                }
-                            }
-                        }
-                        if !*user_scrolled_ev.read() {
-                            chat_scroll_ev.scroll_to(ScrollPosition::End, Direction::Vertical);
-                        }
-                    }
-                }
-            }
-        });
-        tx
+        spawn_agent_ui_event_loop(AgentUiEventHandles {
+            messages,
+            pending_diffs,
+            center_view_mode,
+            is_generating,
+            chat_scroll,
+            user_scrolled_up,
+            current_dir,
+            expanded_dirs,
+            terminal_for_sync: terminal_handle.read().clone(),
+        })
     });
 
     let send_text = {
-        let (messages, input_value, editor, file_name, is_generating, chat_scroll, context_paths, user_scrolled_up) =
-            (messages, input_value, editor, file_name, is_generating, chat_scroll, context_paths, user_scrolled_up);
+        let (
+            messages,
+            input_value,
+            editor,
+            file_name,
+            is_generating,
+            chat_scroll,
+            context_paths,
+            user_scrolled_up,
+        ) = (
+            messages,
+            input_value,
+            editor,
+            file_name,
+            is_generating,
+            chat_scroll,
+            context_paths,
+            user_scrolled_up,
+        );
         let agent_tx = agent_tx.clone();
         move |user_message: String| {
-            let (mut messages, mut input_value, mut editor, mut file_name, mut is_generating, mut chat_scroll, mut context_paths, mut user_scrolled_up) =
-                (messages, input_value, editor, file_name, is_generating, chat_scroll, context_paths, user_scrolled_up);
+            let (
+                mut messages,
+                mut input_value,
+                mut editor,
+                mut file_name,
+                mut is_generating,
+                mut chat_scroll,
+                mut context_paths,
+                mut user_scrolled_up,
+            ) = (
+                messages,
+                input_value,
+                editor,
+                file_name,
+                is_generating,
+                chat_scroll,
+                context_paths,
+                user_scrolled_up,
+            );
             if *is_generating.read() || !should_send_message(&user_message) {
                 return;
             }
@@ -465,8 +436,19 @@ fn app() -> impl IntoElement {
             let spec_mode = *is_spec_mode.read();
             let pending_diffs_snapshot = pending_diffs.read().clone();
 
-            let (mut pending_diffs_reset, mut selected_diff_idx_reset, mut inline_diff_idx_reset, mut review_box_expanded_reset, mut center_view_mode_reset) =
-                (pending_diffs, selected_diff_idx, inline_diff_idx, review_box_expanded, center_view_mode);
+            let (
+                mut pending_diffs_reset,
+                mut selected_diff_idx_reset,
+                mut inline_diff_idx_reset,
+                mut review_box_expanded_reset,
+                mut center_view_mode_reset,
+            ) = (
+                pending_diffs,
+                selected_diff_idx,
+                inline_diff_idx,
+                review_box_expanded,
+                center_view_mode,
+            );
             pending_diffs_reset.write().clear();
             *selected_diff_idx_reset.write() = 0;
             *inline_diff_idx_reset.write() = None;
@@ -559,7 +541,7 @@ fn app() -> impl IntoElement {
             show_dashboard.into_writable(),
             messages.into(),
             context_paths.into(),
-            clear_chat.clone(),
+            clear_chat,
             c.clone(),
         )
         .into_element()
@@ -592,7 +574,7 @@ fn app() -> impl IntoElement {
         context_paths.into_writable(),
         pending_diffs.into(),
         c.clone(),
-        open_file.clone(),
+        open_file,
         show_sidebar.into_writable(),
     );
 
@@ -644,14 +626,12 @@ fn app() -> impl IntoElement {
             close_settings,
         ));
     } else {
-        root = root
-            .child(toolbar)
-            .child(
-                rect()
-                    .width(Size::fill())
-                    .height(Size::flex(1.))
-                    .child(main_workspace),
-            );
+        root = root.child(toolbar).child(
+            rect()
+                .width(Size::fill())
+                .height(Size::flex(1.))
+                .child(main_workspace),
+        );
     }
 
     // Command confirmation bar, spanning the whole window.
@@ -669,7 +649,17 @@ mod tests {
     #[test]
     fn test_should_send_message() {
         assert!(!should_send_message(""));
-        for s in &["   ", "\t", "\n", " \t \n "] { assert!(!should_send_message(s)); }
-        for s in &["hello", " write a function ", "clear editor", "a", "  hello  "] { assert!(should_send_message(s)); }
+        for s in &["   ", "\t", "\n", " \t \n "] {
+            assert!(!should_send_message(s));
+        }
+        for s in &[
+            "hello",
+            " write a function ",
+            "clear editor",
+            "a",
+            "  hello  ",
+        ] {
+            assert!(should_send_message(s));
+        }
     }
 }

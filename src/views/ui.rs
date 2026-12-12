@@ -57,7 +57,10 @@ pub fn spacer() -> Rect {
 
 /// Zero-sized placeholder element when a conditional view is hidden.
 pub fn empty() -> Element {
-    rect().width(Size::px(0.)).height(Size::px(0.)).into_element()
+    rect()
+        .width(Size::px(0.))
+        .height(Size::px(0.))
+        .into_element()
 }
 
 /// Makes any `rect()` behave like a button: pointer cursor on hover, default cursor on leave.
@@ -382,16 +385,11 @@ where
     MenuItem::new()
         .selected(is_selected)
         .on_press(on_press)
-        .child(
-            label()
-                .text(text)
-                .font_size(12.)
-                .color(if is_selected {
-                    c.text_primary
-                } else {
-                    c.text_secondary
-                }),
-        )
+        .child(label().text(text).font_size(12.).color(if is_selected {
+            c.text_primary
+        } else {
+            c.text_secondary
+        }))
 }
 
 // ============================================================================

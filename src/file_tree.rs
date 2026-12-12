@@ -37,9 +37,7 @@ const HEAVY_DIRS: &[&str] = &[
 
 /// Returns `true` if a directory name is a known heavy build/cache directory.
 pub fn is_heavy_directory(name: &str) -> bool {
-    HEAVY_DIRS
-        .iter()
-        .any(|d| d.eq_ignore_ascii_case(name))
+    HEAVY_DIRS.iter().any(|d| d.eq_ignore_ascii_case(name))
 }
 
 /// A single entry (file or directory) inside a directory listing.
@@ -85,6 +83,7 @@ impl FileTreeCache {
     }
 
     /// Clears all cached directory listings.
+    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.entries_by_dir.clear();
     }
@@ -95,7 +94,8 @@ impl FileTreeCache {
             return cached.clone();
         }
         let listing = list_directory_bounded(dir, MAX_DISPLAY_ENTRIES);
-        self.entries_by_dir.insert(dir.to_path_buf(), listing.clone());
+        self.entries_by_dir
+            .insert(dir.to_path_buf(), listing.clone());
         listing
     }
 }
@@ -153,6 +153,7 @@ pub fn list_directory_bounded(path: &Path, max_display: usize) -> DirectoryListi
 /// Entries are sorted with directories first, then files, each ordered
 /// alphabetically (case-insensitively). Unreadable or missing directories
 /// yield an empty list rather than an error, so the UI never panics.
+#[allow(dead_code)]
 pub fn list_directory(path: &Path) -> Vec<FileEntry> {
     list_directory_bounded(path, MAX_RAW_SCAN_ENTRIES).entries
 }
@@ -275,12 +276,7 @@ pub fn collect_workspace_entries(root: &Path) -> Vec<WorkspaceEntry> {
     results
 }
 
-fn collect_recursive(
-    root: &Path,
-    current: &Path,
-    depth: usize,
-    out: &mut Vec<WorkspaceEntry>,
-) {
+fn collect_recursive(root: &Path, current: &Path, depth: usize, out: &mut Vec<WorkspaceEntry>) {
     if depth >= MAX_MENTION_INDEX_DEPTH || out.len() >= MAX_MENTION_INDEX_ENTRIES {
         return;
     }
@@ -307,11 +303,7 @@ fn collect_recursive(
             std::fs::metadata(&entry.path)
                 .and_then(|m| m.modified())
                 .ok()
-                .and_then(|mod_time| {
-                    std::time::SystemTime::now()
-                        .duration_since(mod_time)
-                        .ok()
-                })
+                .and_then(|mod_time| std::time::SystemTime::now().duration_since(mod_time).ok())
                 .map(|dur| dur.as_secs() < 14400) // modifié au cours des 4 dernières heures
                 .unwrap_or(false)
         } else {
@@ -348,10 +340,7 @@ pub fn extract_active_at_query(input: &str) -> Option<(usize, &str)> {
     if input.is_empty() || input.ends_with(char::is_whitespace) {
         return None;
     }
-    let last_word_start = input
-        .rfind(char::is_whitespace)
-        .map(|i| i + 1)
-        .unwrap_or(0);
+    let last_word_start = input.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
     let token = &input[last_word_start..];
     if let Some(query) = token.strip_prefix('@') {
         Some((last_word_start, query))
@@ -382,7 +371,8 @@ pub fn resolve_at_mentions_in_text(text: &str, root: &Path) -> Vec<PathBuf> {
         let Some(after_at) = raw_word.strip_prefix('@') else {
             continue;
         };
-        let cleaned = after_at.trim_end_matches([',', '.', ';', ':', '!', '?', ')', ']', '"', '\'']);
+        let cleaned =
+            after_at.trim_end_matches([',', '.', ';', ':', '!', '?', ')', ']', '"', '\'']);
         if cleaned.is_empty() {
             continue;
         }
@@ -411,7 +401,9 @@ pub fn resolve_at_mentions_in_text(text: &str, root: &Path) -> Vec<PathBuf> {
         if let Some(found) = entries.iter().find(|e| {
             e.rel_path.eq_ignore_ascii_case(&cleaned_low)
                 || e.name.eq_ignore_ascii_case(&cleaned_low)
-                || e.rel_path.to_lowercase().ends_with(&format!("/{}", cleaned_low))
+                || e.rel_path
+                    .to_lowercase()
+                    .ends_with(&format!("/{}", cleaned_low))
         }) && !resolved.contains(&found.full_path)
         {
             resolved.push(found.full_path.clone());
