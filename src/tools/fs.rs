@@ -256,6 +256,38 @@ pub fn search_dir_recursive(
     }
 }
 
+/// Retourne `true` si `raw_path` désigne un fichier `.env` contenant potentiellement
+/// des secrets (`.env`, `.env.local`, `.env.production`, etc.), en excluant les
+/// modèles d'exemple sûrs (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`).
+pub fn is_env_file_path(raw_path: &str) -> bool {
+    let cleaned = raw_path
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
+        .replace('\\', "/")
+        .to_lowercase();
+    let file_name = cleaned.rsplit('/').next().unwrap_or("");
+    if matches!(
+        file_name,
+        ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
+    ) {
+        return false;
+    }
+    file_name == ".env" || file_name.starts_with(".env.")
+}
+
+/// Retourne `true` si une commande shell mentionne un fichier `.env` protégé.
+pub fn command_mentions_env_file(cmd: &str) -> bool {
+    cmd.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '=' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | ','
+            )
+    })
+    .filter(|t| !t.is_empty())
+    .any(is_env_file_path)
+}
+
 /// Vérifie si un chemin ou une cible vise des identifiants sensibles ou des fichiers système critiques.
 pub fn is_sensitive_security_target(raw_path: &str) -> Option<&'static str> {
     let lower = raw_path.to_lowercase().replace('\\', "/");
@@ -489,7 +521,8 @@ pub fn is_pre_approved_command(cmd: &str) -> bool {
         return false;
     }
     // Rejette fermement toute commande tentant d'accéder à des cibles sensibles (clés SSH, tokens, identifiants)
-    if is_sensitive_security_target(cmd).is_some() {
+    // ou à un fichier `.env` (qui doit toujours demander la permission explicite).
+    if is_sensitive_security_target(cmd).is_some() || command_mentions_env_file(cmd) {
         return false;
     }
     let trimmed = cmd.trim();
@@ -841,5 +874,27 @@ mod tests {
         assert!(!is_pre_approved_command("cat ~/.ssh/id_rsa"));
         assert!(!is_pre_approved_command("head .aws/credentials"));
         assert!(!is_pre_approved_command("grep secret /etc/shadow"));
+    }
+
+    #[test]
+    fn env_file_paths_detected_and_templates_allowed() {
+        assert!(is_env_file_path(".env"));
+        assert!(is_env_file_path("./.env"));
+        assert!(is_env_file_path("C:\\Projet\\.env.local"));
+        assert!(is_env_file_path("backend/.env.production"));
+        assert!(!is_env_file_path(".env.example"));
+        assert!(!is_env_file_path("app/.env.sample"));
+        assert!(!is_env_file_path(".env.template"));
+        assert!(!is_env_file_path(".env.dist"));
+        assert!(!is_env_file_path("src/env.rs"));
+    }
+
+    #[test]
+    fn command_mentions_env_file_blocks_pre_approval() {
+        assert!(command_mentions_env_file("cat .env"));
+        assert!(command_mentions_env_file("type C:\\app\\.env.local"));
+        assert!(!command_mentions_env_file("cat .env.example"));
+        assert!(!is_pre_approved_command("cat .env"));
+        assert!(!is_pre_approved_command("head -n 20 .env.production"));
     }
 }

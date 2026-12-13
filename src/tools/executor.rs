@@ -1,11 +1,12 @@
 //! Dispatch router and executor for native tools.
 
-use super::approval::request_command_approval;
+use super::approval::{request_command_approval, request_env_file_approval};
 use super::definitions::ToolResult;
 use super::extract::{extract_files_from_args, extract_files_from_raw_str};
 use super::fs::{
-    dangerous_command_reason, is_pre_approved_command, is_sensitive_security_target,
-    resolve_tool_path, run_shell_command, search_dir_recursive, truncate_output,
+    command_mentions_env_file, dangerous_command_reason, is_env_file_path, is_pre_approved_command,
+    is_sensitive_security_target, resolve_tool_path, run_shell_command, search_dir_recursive,
+    truncate_output,
 };
 use super::plan::{ensure_plan_in_gitignore, normalize_spec_questions};
 use super::verify::{run_verification, stage_file};
@@ -123,16 +124,6 @@ pub async fn execute_native_tool(name: &str, args: Value) -> ToolResult {
             if let Some(reason) = is_sensitive_security_target(&path_str) {
                 return ToolResult {
                     content: format!(
-                        "⛔ Exploration refusée pour raison de sécurité : dossier protégé ({}).",
-                        reason
-                    ),
-                    pending_diff: None,
-                };
-            }
-
-            if let Some(reason) = is_sensitive_security_target(&path_str) {
-                return ToolResult {
-                    content: format!(
                         "⛔ Accès refusé pour raison de sécurité : tentative de lecture protégée ({}).",
                         reason
                     ),
@@ -145,6 +136,21 @@ pub async fn execute_native_tool(name: &str, args: Value) -> ToolResult {
                     content: "Erreur: argument 'path' manquant.".to_string(),
                     pending_diff: None,
                 };
+            }
+
+            if is_env_file_path(&path_str) {
+                let approved =
+                    request_env_file_approval(&format!("Lecture du fichier : {}", path_str), None)
+                        .await;
+                if !approved {
+                    return ToolResult {
+                        content: format!(
+                            "⛔ Lecture du fichier '{}' refusée par l'utilisateur (fichier .env protégé). Ne tente pas de contourner ce refus.",
+                            path_str
+                        ),
+                        pending_diff: None,
+                    };
+                }
             }
 
             // Prefer the content generated earlier in this turn (diffs are not on
@@ -417,6 +423,23 @@ pub async fn execute_native_tool(name: &str, args: Value) -> ToolResult {
                 };
             }
 
+            if is_env_file_path(&path_str) {
+                let approved = request_env_file_approval(
+                    &format!("Lecture / modification du fichier : {}", path_str),
+                    None,
+                )
+                .await;
+                if !approved {
+                    return ToolResult {
+                        content: format!(
+                            "⛔ Accès au fichier '{}' refusé par l'utilisateur (fichier .env protégé). Ne tente pas de contourner ce refus.",
+                            path_str
+                        ),
+                        pending_diff: None,
+                    };
+                }
+            }
+
             // Edit the content generated earlier in this turn if any, else disk.
             let old_content = match super::verify::staged_content(&path_str) {
                 Some(c) => c,
@@ -639,6 +662,23 @@ pub async fn execute_native_tool(name: &str, args: Value) -> ToolResult {
                 };
             }
 
+            if is_env_file_path(&dir_str) {
+                let approved = request_env_file_approval(
+                    &format!("Recherche dans le fichier : {}", dir_str),
+                    None,
+                )
+                .await;
+                if !approved {
+                    return ToolResult {
+                        content: format!(
+                            "⛔ Recherche dans '{}' refusée par l'utilisateur (fichier .env protégé).",
+                            dir_str
+                        ),
+                        pending_diff: None,
+                    };
+                }
+            }
+
             let dir_path = Path::new(&dir_str);
 
             if !dir_path.exists() {
@@ -710,9 +750,18 @@ pub async fn execute_native_tool(name: &str, args: Value) -> ToolResult {
                 };
             }
 
-            // Sandbox: toute commande qui n'est pas en lecture seule doit être
-            // explicitement approuvée par l'utilisateur avant exécution.
-            if !is_pre_approved_command(cmd_str) {
+            // Toujours demander la permission explicite si la commande mentionne un `.env`
+            // (même si "Toujours autoriser (session)" est activé), puis sinon suivre
+            // la politique sandbox standard.
+            if command_mentions_env_file(cmd_str) {
+                let approved = request_env_file_approval(&format!("$ {}", cmd_str), cwd_str).await;
+                if !approved {
+                    return ToolResult {
+                        content: "⛔ Accès au fichier .env via commande refusé par l'utilisateur (la commande n'a PAS été exécutée).".to_string(),
+                        pending_diff: None,
+                    };
+                }
+            } else if !is_pre_approved_command(cmd_str) {
                 let approved = request_command_approval(cmd_str, cwd_str).await;
                 if !approved {
                     return ToolResult {

@@ -21,15 +21,27 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 /// Maximum time to wait for a user decision before denying by default.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// A shell command proposed by the assistant that awaits explicit user approval.
+/// Category of action awaiting explicit user approval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApprovalKind {
+    /// Standard shell command (can be auto-approved for the session).
+    ShellCommand,
+    /// Access to a sensitive `.env` file (ALWAYS asks explicit user permission,
+    /// never bypassed by session auto-approve).
+    EnvFileAccess,
+}
+
+/// A shell command or sensitive `.env` access proposed by the assistant that awaits explicit user approval.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingCommand {
     /// Unique identifier used to resolve the request.
     pub id: String,
-    /// The shell command to be executed.
+    /// The shell command or action description to be approved.
     pub command: String,
     /// Optional working directory for the command.
     pub cwd: Option<String>,
+    /// Whether this is a normal shell command or a mandatory `.env` access gate.
+    pub kind: ApprovalKind,
 }
 
 struct ApprovalState {
@@ -114,7 +126,24 @@ impl AgentSession {
     /// Ask the user to approve `command`. Blocks until the user answers, or
     /// denies after [`APPROVAL_TIMEOUT`]. Returns `true` when the command may run.
     pub async fn request_command_approval(&self, command: &str, cwd: Option<&str>) -> bool {
-        if self.auto_approve() {
+        self.request_approval_with_kind(command, cwd, ApprovalKind::ShellCommand)
+            .await
+    }
+
+    /// Always ask the user for explicit permission to access a `.env` file,
+    /// ignoring session-level command auto-approval.
+    pub async fn request_env_file_approval(&self, action: &str, cwd: Option<&str>) -> bool {
+        self.request_approval_with_kind(action, cwd, ApprovalKind::EnvFileAccess)
+            .await
+    }
+
+    async fn request_approval_with_kind(
+        &self,
+        command: &str,
+        cwd: Option<&str>,
+        kind: ApprovalKind,
+    ) -> bool {
+        if kind == ApprovalKind::ShellCommand && self.auto_approve() {
             return true;
         }
 
@@ -127,6 +156,7 @@ impl AgentSession {
             id: id.clone(),
             command: command.to_string(),
             cwd: cwd.map(str::to_string),
+            kind,
         };
 
         {

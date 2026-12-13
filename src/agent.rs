@@ -125,13 +125,17 @@ pub fn build_pinned_context(pinned_paths: &[std::path::PathBuf]) -> String {
                 display_path, display_path, entries_preview
             ));
         } else {
-            let content_preview = match std::fs::read_to_string(path) {
-                Ok(text) if !text.trim().is_empty() => {
-                    let truncated = tools::truncate_output(&text, 100, 4000);
-                    format!("```\n{}\n```", truncated)
+            let content_preview = if tools::is_env_file_path(&display_path) {
+                "(fichier .env protégé — appelle `read_file` pour demander explicitement la permission à l'utilisateur avant lecture)".to_string()
+            } else {
+                match std::fs::read_to_string(path) {
+                    Ok(text) if !text.trim().is_empty() => {
+                        let truncated = tools::truncate_output(&text, 100, 4000);
+                        format!("```\n{}\n```", truncated)
+                    }
+                    Ok(_) => "(fichier vide)".to_string(),
+                    Err(_) => "(fichier non lisible ou à créer)".to_string(),
                 }
-                Ok(_) => "(fichier vide)".to_string(),
-                Err(_) => "(fichier non lisible ou à créer)".to_string(),
             };
             sections.push(format!(
                 "- 📄 **Fichier cible** : `{}`\n  INSTRUCTION : Applique directement les modifications demandées sur ce fichier (`{}`) via `edit_file` ou `write_file`.\n{}",

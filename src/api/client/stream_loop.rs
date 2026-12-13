@@ -962,18 +962,47 @@ where
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                if call.function.name == "run_command"
+                if matches!(
+                    call.function.name.as_str(),
+                    "read_file" | "edit_file" | "search_files"
+                ) {
+                    let raw_env_target = args
+                        .get("path")
+                        .or_else(|| args.get("file"))
+                        .or_else(|| args.get("dir"))
+                        .or_else(|| args.get("directory"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let resolved_env_target = crate::tools::resolve_tool_path(raw_env_target);
+                    if crate::tools::is_env_file_path(&resolved_env_target) {
+                        let notice = format!(
+                            "\n\n🔒 *En attente de votre permission en bas de la fenêtre pour consulter le fichier `.env` :* `{}`\n\n",
+                            resolved_env_target
+                        );
+                        accumulated_content.push_str(&notice);
+                        on_chunk(&notice);
+                    }
+                } else if call.function.name == "run_command"
                     && !tool_command.trim().is_empty()
                     && crate::tools::dangerous_command_reason(&tool_command).is_none()
-                    && !crate::tools::is_pre_approved_command(&tool_command)
-                    && !crate::session::default_session().auto_approve()
                 {
-                    let notice = format!(
-                        "\n\n⚠️ *En attente de confirmation en bas de la fenêtre pour exécuter :* `{}`\n\n",
-                        tool_command
-                    );
-                    accumulated_content.push_str(&notice);
-                    on_chunk(&notice);
+                    if crate::tools::command_mentions_env_file(&tool_command) {
+                        let notice = format!(
+                            "\n\n🔒 *En attente de votre permission en bas de la fenêtre pour accéder à `.env` via :* `{}`\n\n",
+                            tool_command
+                        );
+                        accumulated_content.push_str(&notice);
+                        on_chunk(&notice);
+                    } else if !crate::tools::is_pre_approved_command(&tool_command)
+                        && !crate::session::default_session().auto_approve()
+                    {
+                        let notice = format!(
+                            "\n\n⚠️ *En attente de confirmation en bas de la fenêtre pour exécuter :* `{}`\n\n",
+                            tool_command
+                        );
+                        accumulated_content.push_str(&notice);
+                        on_chunk(&notice);
+                    }
                 }
                 let tool_result = if call.function.name == "verify_project" {
                     // Vérification en streaming : chaque commande et sa sortie
@@ -1008,8 +1037,12 @@ where
                     return Ok(cancelled_summary(&accumulated_content));
                 }
                 let elapsed_ms = started.elapsed().as_millis();
-                let failed = tool_result.content.starts_with("Erreur");
-                if !failed && let Some(key) = read_cache_key {
+                let failed = tool_result.content.starts_with("Erreur")
+                    || tool_result.content.starts_with("⛔");
+                if !failed
+                    && let Some(key) = read_cache_key
+                    && !crate::tools::is_env_file_path(&key.0)
+                {
                     read_files_cache.insert(key);
                 }
                 if is_explore_call {
