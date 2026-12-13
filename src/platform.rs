@@ -9,6 +9,34 @@
 //! - macOS (via `cfg!(target_os = "macos")`)
 //! - Linux / autres Unix (comportement par défaut)
 
+/// Windows process creation flag (`CREATE_NO_WINDOW`) preventing external
+/// console popups when a `windows_subsystem = "windows"` GUI app spawns CLI children.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Configures a `std::process::Command` so Windows does not allocate a visible
+/// console window for the child process. No-op on non-Windows platforms.
+pub fn configure_no_window_std(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// Configures a `tokio::process::Command` so Windows does not allocate a visible
+/// console window for the child process. No-op on non-Windows platforms.
+pub fn configure_no_window_tokio(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Recherche l'exécutable `bash` (Git Bash sur Windows, ou `bash` standard sur Unix).
 pub fn find_bash_executable() -> Option<String> {
     if cfg!(windows) {
@@ -329,7 +357,9 @@ pub fn pick_folder_dialog(initial_dir: Option<&std::path::Path>) -> Option<std::
              }}",
             init_str, init_str, init_str
         );
-        let output = std::process::Command::new("powershell.exe")
+        let mut cmd = std::process::Command::new("powershell.exe");
+        configure_no_window_std(&mut cmd);
+        let output = cmd
             .args([
                 "-NoProfile",
                 "-Sta",
@@ -438,6 +468,7 @@ pub fn open_in_vscode(path: &std::path::Path, line: Option<usize>) -> bool {
         return false;
     };
     let mut command = std::process::Command::new(&cmd);
+    configure_no_window_std(&mut command);
     if let Some(l) = line {
         command.arg("-g").arg(format!("{}:{}", path.display(), l));
     } else {
@@ -460,7 +491,9 @@ pub fn diff_in_vscode(disk_path: &std::path::Path, proposed_content: &str) -> bo
     if std::fs::write(&temp_diff_file, proposed_content).is_err() {
         return false;
     }
-    std::process::Command::new(&cmd)
+    let mut command = std::process::Command::new(&cmd);
+    configure_no_window_std(&mut command);
+    command
         .args(["--diff"])
         .arg(disk_path)
         .arg(&temp_diff_file)

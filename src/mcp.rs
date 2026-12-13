@@ -169,7 +169,9 @@ impl McpClient {
     pub async fn spawn(command: &str, args: &[&str]) -> Result<Self, McpError> {
         // Crée le processus serveur MCP avec les pipes pour stdin/stdout.
         // stderr est hérité pour afficher les erreurs du serveur dans la console.
-        let mut child: Child = Command::new(command)
+        let mut cmd = Command::new(command);
+        crate::platform::configure_no_window_tokio(&mut cmd);
+        let mut child: Child = cmd
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

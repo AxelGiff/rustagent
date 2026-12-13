@@ -574,6 +574,7 @@ fn build_shell_command(cmd: &str) -> tokio::process::Command {
     let clean_cmd = normalize_bash_command(cmd);
     if let Some(bash_bin) = crate::platform::find_bash_executable() {
         let mut c = tokio::process::Command::new(bash_bin);
+        crate::platform::configure_no_window_tokio(&mut c);
         c.env("TERM", "dumb");
         c.env("CI", "true");
         c.env("GIT_TERMINAL_PROMPT", "0");
@@ -582,6 +583,7 @@ fn build_shell_command(cmd: &str) -> tokio::process::Command {
         c
     } else if cfg!(target_os = "windows") {
         let mut c = tokio::process::Command::new("cmd");
+        crate::platform::configure_no_window_tokio(&mut c);
         c.args(["/C", &clean_cmd]);
         c
     } else {
