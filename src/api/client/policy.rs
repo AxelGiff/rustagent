@@ -51,6 +51,10 @@ pub fn analyze_intent(
 ) -> TurnIntent {
     let specs_already_answered = user_prompt.contains("[RÉPONSES AUX SPÉCIFICATIONS]")
         || lower_prompt.contains("fais au mieux")
+        || lower_prompt.contains("plus de question")
+        || lower_prompt.contains("pas de question")
+        || lower_prompt.contains("sans question")
+        || lower_prompt.contains("sans poser de question")
         || history
             .iter()
             .rev()
@@ -139,10 +143,27 @@ pub fn analyze_intent(
         "modifier",
         "créer",
         "creer",
+        "crée ",
+        "cree ",
+        "faire un",
+        "fais un",
+        "faire une",
+        "fais une",
         "ajoute",
         "ajouter",
         "implémente",
         "implemente",
+        "développe",
+        "développer",
+        "developpe",
+        "developper",
+        "écris",
+        "écrire",
+        "ecris",
+        "ecrire",
+        "fonctionnalité",
+        "fonctionnalite",
+        "script",
     ]
     .iter()
     .any(|k| {
@@ -218,12 +239,118 @@ pub fn analyze_intent(
     }
 }
 
+/// Returns `true` when a Quick Edit prompt asks to build a substantial script,
+/// feature, module, or migration that warrants Security-by-Design Spec Mode framing
+/// before writing files.
+pub fn should_auto_escalate_to_spec(user_prompt: &str, history: &[crate::Message]) -> bool {
+    let lower = user_prompt.to_lowercase();
+    let intent = analyze_intent(&lower, user_prompt, "", history);
+
+    let is_how_to_question = lower.contains("comment ")
+        || lower.contains("how to ")
+        || lower.contains("how do i ")
+        || lower.contains("pourquoi ")
+        || lower.contains("explique");
+
+    if intent.audit_intent
+        || intent.specs_already_answered
+        || intent.applying_previous_plan
+        || is_how_to_question
+    {
+        return false;
+    }
+
+    let has_creation_verb = [
+        "faire",
+        "fais",
+        "créer",
+        "creer",
+        "crée",
+        "cree",
+        "développe",
+        "développer",
+        "developpe",
+        "developper",
+        "génère",
+        "générer",
+        "genere",
+        "generer",
+        "implémente",
+        "implémenter",
+        "implemente",
+        "implementer",
+        "ajoute",
+        "ajouter",
+        "construis",
+        "construire",
+        "mets en place",
+        "mettre en place",
+        "écris",
+        "écrire",
+        "ecris",
+        "ecrire",
+        "migre",
+        "migrer",
+        "conçois",
+        "concevoir",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+
+    let has_substantial_scope = [
+        "script",
+        "fonctionnalité",
+        "fonctionnalite",
+        "feature",
+        "nouveau projet",
+        "nouvelle application",
+        "application",
+        "architecture",
+        "migration",
+        "système",
+        "systeme",
+        "authentification",
+        "auth ",
+        "crud",
+        "api ",
+        "backend",
+        "frontend",
+        "tableau de bord",
+        "dashboard",
+        "pipeline",
+        "workflow",
+        "automatique",
+        "automatiser",
+        "outil",
+        "module",
+        "service",
+        "cli ",
+        "serveur",
+        "base de données",
+        "base de donnees",
+        "docker",
+        "interface",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+
+    has_creation_verb && has_substantial_scope
+}
+
 /// Filter the full tool list down to the tools relevant for this turn.
 pub fn select_initial_tools(all: Vec<Value>, intent: &TurnIntent, spec_mode: bool) -> Vec<Value> {
     all.into_iter()
         .filter(|t| {
             let name = tool_name(t);
             if intent.audit_intent && matches!(name, "write_file" | "edit_file" | "write_plan") {
+                return false;
+            }
+            if spec_mode
+                && !intent.specs_already_answered
+                && !intent.audit_intent
+                && !intent.applying_previous_plan
+                && matches!(name, "write_file" | "edit_file" | "write_plan")
+            {
                 return false;
             }
             if intent.applying_previous_plan && matches!(name, "list_directory" | "search_files") {
@@ -492,5 +619,84 @@ mod tests {
         let action_tools =
             select_initial_tools(crate::tools::get_tool_definitions(), &action_intent, false);
         assert!(action_tools.iter().any(|t| tool_name(t) == "run_command"));
+    }
+
+    #[test]
+    fn develop_audit_script_is_not_readonly_audit() {
+        let dev_prompt = "Peux-tu me développer une fonctionnalité permettant de générer un audit complet avec un script python au sein du projet ?";
+        let dev_intent = analyze_intent(&dev_prompt.to_lowercase(), dev_prompt, "", &[]);
+        assert!(!dev_intent.audit_intent);
+        let dev_tools =
+            select_initial_tools(crate::tools::get_tool_definitions(), &dev_intent, false);
+        let dev_names: Vec<&str> = dev_tools.iter().map(tool_name).collect();
+        assert!(dev_names.contains(&"write_file"), "names: {:?}", dev_names);
+        assert!(dev_names.contains(&"edit_file"), "names: {:?}", dev_names);
+
+        let audit_prompt = "Audite la sécurité du projet selon les principes Security by Design (OWASP). Rédige ton rapport d'audit directement dans la conversation (sans créer de fichier).";
+        let audit_intent = analyze_intent(&audit_prompt.to_lowercase(), audit_prompt, "", &[]);
+        assert!(audit_intent.audit_intent);
+        let audit_tools =
+            select_initial_tools(crate::tools::get_tool_definitions(), &audit_intent, false);
+        let audit_names: Vec<&str> = audit_tools.iter().map(tool_name).collect();
+        assert!(!audit_names.contains(&"write_file"));
+        assert!(!audit_names.contains(&"edit_file"));
+    }
+
+    #[test]
+    fn auto_escalates_quick_edit_for_substantial_scripts_and_features() {
+        assert!(should_auto_escalate_to_spec(
+            "Peux tu me faire un script python dans le projet pour réaliser un audit automatique ?",
+            &[]
+        ));
+        assert!(should_auto_escalate_to_spec(
+            "Développe une fonctionnalité d'authentification JWT",
+            &[]
+        ));
+        assert!(should_auto_escalate_to_spec(
+            "Crée une API REST pour gérer les produits",
+            &[]
+        ));
+
+        assert!(!should_auto_escalate_to_spec(
+            "Corrige la faute de frappe ligne 12",
+            &[]
+        ));
+        assert!(!should_auto_escalate_to_spec("Renomme foo en bar", &[]));
+        assert!(!should_auto_escalate_to_spec(
+            "Audite la sécurité du projet (sans créer de fichier)",
+            &[]
+        ));
+        assert!(!should_auto_escalate_to_spec(
+            "Comment je lance le projet ?",
+            &[]
+        ));
+        assert!(!should_auto_escalate_to_spec(
+            "[RÉPONSES AUX SPÉCIFICATIONS] Crée un script python (fais au mieux)",
+            &[]
+        ));
+    }
+
+    #[test]
+    fn spec_mode_gates_writes_until_specs_answered() {
+        let prompt =
+            "Peux tu me faire un script python dans le projet pour réaliser un audit automatique ?";
+        let intent = analyze_intent(&prompt.to_lowercase(), prompt, "", &[]);
+        assert!(!intent.specs_already_answered);
+        let before = select_initial_tools(crate::tools::get_tool_definitions(), &intent, true);
+        let before_names: Vec<&str> = before.iter().map(tool_name).collect();
+        assert!(before_names.contains(&"ask_spec_questions"));
+        assert!(!before_names.contains(&"write_file"));
+        assert!(!before_names.contains(&"edit_file"));
+
+        let answered_prompt = "[RÉPONSES AUX SPÉCIFICATIONS] Génère le script";
+        let answered_intent =
+            analyze_intent(&answered_prompt.to_lowercase(), answered_prompt, "", &[]);
+        assert!(answered_intent.specs_already_answered);
+        let after =
+            select_initial_tools(crate::tools::get_tool_definitions(), &answered_intent, true);
+        let after_names: Vec<&str> = after.iter().map(tool_name).collect();
+        assert!(!after_names.contains(&"ask_spec_questions"));
+        assert!(after_names.contains(&"write_file"));
+        assert!(after_names.contains(&"edit_file"));
     }
 }

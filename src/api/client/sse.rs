@@ -272,6 +272,16 @@ impl DeltaAccumulator {
     pub fn activity_count(&self) -> usize {
         self.activity_count
     }
+
+    /// Total byte length of hidden reasoning accumulated so far (`reasoning_content` / `<think>`).
+    pub fn reasoning_len(&self) -> usize {
+        self.thinking.accumulated_thinking.len()
+    }
+
+    /// Whether any user-visible (non-reasoning) text has been emitted so far.
+    pub fn has_visible_output(&self) -> bool {
+        !self.thinking.clean_content.trim().is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -300,5 +310,7 @@ mod tests {
             .unwrap();
         assert!(third.is_empty());
         assert_eq!(acc.activity_count(), 3);
+        assert!(acc.reasoning_len() > 0);
+        assert!(!acc.has_visible_output());
     }
 }

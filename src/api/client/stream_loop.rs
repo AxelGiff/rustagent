@@ -10,6 +10,22 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+/// Maximum wall-clock duration a single turn may spend in pure hidden reasoning
+/// without emitting any visible text or starting a tool call.
+const MAX_PURE_REASONING_SECS: u64 = 75;
+/// Maximum hidden reasoning size (bytes, ~6k tokens) before interrupting a runaway
+/// reasoning loop that produced zero visible output or tool calls.
+const MAX_PURE_REASONING_BYTES: usize = 24_000;
+
+/// Returns `true` when `text` contains real assistant output or tool logs,
+/// ignoring transient status banners (`💭 ...`, `⏳ ...`).
+fn has_meaningful_content(text: &str) -> bool {
+    text.lines().any(|line| {
+        let t = line.trim();
+        !t.is_empty() && !t.starts_with("💭 ") && !t.starts_with("⏳ ")
+    })
+}
+
 /// A single step of the agent's self-maintained plan.
 #[derive(Debug, Clone)]
 struct Task {
@@ -185,6 +201,7 @@ where
     let mut tasks: Vec<Task> = Vec::new();
     let mut continuation_nudges: usize = 0;
     let mut consecutive_truncations: usize = 0;
+    let mut reasoning_stall_retries: usize = 0;
     let mut read_files_cache: std::collections::HashSet<(String, Option<u64>, Option<u64>)> =
         std::collections::HashSet::new();
 
@@ -354,7 +371,7 @@ where
                         on_chunk(&files_summary);
                         return Ok(accumulated_content);
                     }
-                    if !accumulated_content.trim().is_empty() {
+                    if has_meaningful_content(&accumulated_content) {
                         let clean_err = err_text.trim();
                         let err_suffix = if clean_err.is_empty() {
                             String::new()
@@ -393,7 +410,7 @@ where
                         on_chunk(&files_summary);
                         return Ok(accumulated_content);
                     }
-                    if !accumulated_content.trim().is_empty() {
+                    if has_meaningful_content(&accumulated_content) {
                         return Ok(format!(
                             "{}\n\n⚠️ *Connexion interrompue en fin de tour ({}), les opérations précédentes ont été conservées.*",
                             accumulated_content, e
@@ -411,7 +428,7 @@ where
                         tokio::time::sleep(backoff_delay(attempt - 1)).await;
                         continue;
                     }
-                    if !accumulated_content.trim().is_empty() {
+                    if has_meaningful_content(&accumulated_content) {
                         return Ok(accumulated_content);
                     }
                     return Err(
@@ -430,6 +447,9 @@ where
         let mut byte_buffer: Vec<u8> = Vec::new();
         let mut acc = DeltaAccumulator::new();
         let mut last_progress = std::time::Instant::now();
+        let stream_started = std::time::Instant::now();
+        let mut last_thinking_tick = stream_started;
+        let mut reasoning_stalled = false;
 
         'stream_loop: loop {
             if is_cancel_requested() {
@@ -439,13 +459,22 @@ where
 
             // Détection de flux inactif (proxy keep-alive sans tokens ou blocage distant > 60s)
             if last_progress.elapsed() > Duration::from_secs(60) {
-                if !accumulated_content.trim().is_empty() || acc.has_tool_calls() {
+                if has_meaningful_content(&accumulated_content) || acc.has_tool_calls() {
                     break 'stream_loop;
                 }
                 return Err(
                     "Délai d'attente dépassé : l'API Albert ne répond plus (timeout 60s)."
                         .to_string(),
                 );
+            }
+
+            if !acc.has_visible_output()
+                && !acc.has_tool_calls()
+                && acc.reasoning_len() > 0
+                && stream_started.elapsed() >= Duration::from_secs(MAX_PURE_REASONING_SECS)
+            {
+                reasoning_stalled = true;
+                break 'stream_loop;
             }
 
             let next = tokio::select! {
@@ -464,7 +493,7 @@ where
                     match chunk {
                         Ok(n) => n,
                         Err(_) => {
-                            if !accumulated_content.trim().is_empty() || acc.has_tool_calls() {
+                            if has_meaningful_content(&accumulated_content) || acc.has_tool_calls() {
                                 break 'stream_loop;
                             }
                             return Err(
@@ -480,7 +509,7 @@ where
             let bytes = match chunk_res {
                 Ok(b) => b,
                 Err(e) => {
-                    if !accumulated_content.trim().is_empty() || acc.has_tool_calls() {
+                    if has_meaningful_content(&accumulated_content) || acc.has_tool_calls() {
                         break 'stream_loop;
                     }
                     return Err(e.to_string());
@@ -529,9 +558,28 @@ where
                             if acc.finish_reason().is_some() {
                                 break 'stream_loop;
                             }
+                            if !acc.has_visible_output()
+                                && !acc.has_tool_calls()
+                                && acc.reasoning_len() > 0
+                            {
+                                if stream_started.elapsed()
+                                    >= Duration::from_secs(MAX_PURE_REASONING_SECS)
+                                    || acc.reasoning_len() >= MAX_PURE_REASONING_BYTES
+                                {
+                                    reasoning_stalled = true;
+                                    break 'stream_loop;
+                                }
+                                if last_thinking_tick.elapsed() >= Duration::from_secs(10) {
+                                    last_thinking_tick = std::time::Instant::now();
+                                    on_chunk(&format!(
+                                        "\n⏳ *Réflexion en cours ({}s)...*\n",
+                                        stream_started.elapsed().as_secs()
+                                    ));
+                                }
+                            }
                         }
                         Err(err_msg) => {
-                            if !accumulated_content.trim().is_empty() {
+                            if has_meaningful_content(&accumulated_content) {
                                 return Ok(accumulated_content);
                             }
                             return Err(format!("Erreur Stream API: {}", err_msg));
@@ -545,6 +593,36 @@ where
         if !trailing_safe.is_empty() {
             accumulated_content.push_str(&trailing_safe);
             on_chunk(&trailing_safe);
+        }
+
+        if reasoning_stalled && !acc.has_tool_calls() && !acc.has_visible_output() {
+            reasoning_stall_retries += 1;
+            if reasoning_stall_retries <= 1 && !is_last_iteration {
+                on_chunk("\n⏳ *Réflexion trop longue — relance directe...*\n");
+                max_tokens = max_tokens.min(8192);
+                messages.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: Some(
+                        "⚠️ Ta réflexion interne a dépassé le temps limite sans produire de réponse ni d'appel d'outil. Réponds IMMÉDIATEMENT de manière directe et concise (ou appelle directement `write_file` / `edit_file` / `read_file`) avec une réflexion interne de 2 phrases maximum."
+                            .to_string(),
+                    ),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    name: None,
+                });
+                continue;
+            } else if has_meaningful_content(&accumulated_content) || tool_executions_count > 0 {
+                return Ok(format!(
+                    "{}\n\n⚠️ *La réflexion du modèle a dépassé la limite de temps ({}s). Relance avec une demande plus ciblée pour continuer.*",
+                    accumulated_content.trim(),
+                    MAX_PURE_REASONING_SECS
+                ));
+            } else {
+                return Err(format!(
+                    "Le modèle est resté bloqué en réflexion interne pendant plus de {}s sans produire de réponse. Réessaie ou reformule en une étape plus ciblée.",
+                    MAX_PURE_REASONING_SECS
+                ));
+            }
         }
 
         // Raison de fin : `"length"` signale une troncature par `max_tokens`.
@@ -1056,7 +1134,7 @@ where
                         );
                     } else if spec_mode && !intent.specs_already_answered {
                         content_to_send.push_str(
-                            "\n\n⚠️ ACTION OBLIGATOIRE AU PROCHAIN TOUR : Si des choix manquent, appelle `ask_spec_questions` (1 à 3 questions max). Sinon, appelle `write_file(path, content)` (un fichier par appel) ou `edit_file` !",
+                            "\n\n⚠️ ACTION OBLIGATOIRE AU PROCHAIN TOUR : Appelle IMMÉDIATEMENT `ask_spec_questions` (1 à 3 questions courtes avec option recommandée sécurisée) avant d'écrire tout fichier.",
                         );
                     } else {
                         content_to_send.push_str(
@@ -1136,12 +1214,18 @@ where
         consecutive_truncations = 0;
 
         let outstanding = remaining_tasks(&tasks);
+        let awaiting_spec_questions = spec_mode
+            && !intent.specs_already_answered
+            && !intent.audit_intent
+            && !intent.applying_previous_plan;
         let wants_code_action =
             !intent.audit_intent && (intent.modification_intent || intent.specs_already_answered);
         let should_continue = !is_last_iteration
             && continuation_nudges < 3
             && has_active_tools
-            && (!outstanding.is_empty() || (wants_code_action && created_files.is_empty()));
+            && (awaiting_spec_questions
+                || !outstanding.is_empty()
+                || (wants_code_action && created_files.is_empty()));
 
         if should_continue {
             continuation_nudges += 1;
@@ -1154,7 +1238,10 @@ where
                     name: None,
                 });
             }
-            let nudge = if !outstanding.is_empty() {
+            let nudge = if awaiting_spec_questions {
+                "⚠️ Tu es en Mode Spec et tu n'as pas encore posé tes questions de cadrage. Appelle IMMÉDIATEMENT l'outil `ask_spec_questions` (1 à 3 questions courtes avec option recommandée sécurisée) sans répondre uniquement par du texte."
+                    .to_string()
+            } else if !outstanding.is_empty() {
                 format!(
                     "⚠️ Tu ne peux pas conclure : {} tâche(s) encore incomplète(s).\n{}\n\nAppelle IMMÉDIATEMENT `write_file` ou `edit_file` (ou `verify_project` si le code est écrit) pour avancer, puis `update_tasks`. Ne termine qu'une fois TOUTES les tâches 'done'.",
                     outstanding.len(),
@@ -1195,7 +1282,7 @@ where
             return Ok(final_text);
         }
 
-        if tool_executions_count > 0 || !accumulated_content.trim().is_empty() {
+        if tool_executions_count > 0 || has_meaningful_content(&accumulated_content) {
             let mut summary = if !accumulated_content.trim().is_empty() {
                 accumulated_content
             } else {
@@ -1295,5 +1382,18 @@ mod tests {
     fn empty_or_invalid_tasks_yield_nothing() {
         assert!(parse_tasks(&json!({})).is_empty());
         assert!(parse_tasks(&json!({ "tasks": "nope" })).is_empty());
+    }
+
+    #[test]
+    fn has_meaningful_content_ignores_transient_banners() {
+        assert!(!has_meaningful_content(""));
+        assert!(!has_meaningful_content("💭 *Réflexion en cours...*\n\n"));
+        assert!(!has_meaningful_content(
+            "💭 *Réflexion en cours...*\n⏳ *Réflexion en cours (20s)...*\n"
+        ));
+        assert!(has_meaningful_content("Voici l'implémentation proposée."));
+        assert!(has_meaningful_content(
+            "💭 *Réflexion en cours...*\n\n⚙️ read_file src/main.rs"
+        ));
     }
 }

@@ -73,6 +73,7 @@ fn app() -> impl IntoElement {
     let context_paths = use_state(Vec::<std::path::PathBuf>::new);
     let pending_diffs = use_state(Vec::<diff::PendingDiff>::new);
     let selected_diff_idx = use_state(|| 0usize);
+    let diff_page = use_state(|| 0usize);
     let inline_diff_idx = use_state(|| None::<usize>);
     let review_box_expanded = use_state(|| false);
     let split_diff_view = use_state(|| false);
@@ -273,6 +274,7 @@ fn app() -> impl IntoElement {
     let diff_review = DiffReviewState {
         pending_diffs,
         selected_diff_idx,
+        diff_page,
         inline_diff_idx,
         review_box_expanded,
         split_diff_view,
@@ -433,24 +435,34 @@ fn app() -> impl IntoElement {
                 }
             }
 
-            let spec_mode = *is_spec_mode.read();
+            let mut spec_mode = *is_spec_mode.read();
+            let auto_escalated_spec = !spec_mode
+                && api::policy::should_auto_escalate_to_spec(&user_message, &history_snapshot);
+            if auto_escalated_spec {
+                spec_mode = true;
+                let mut is_spec_auto = is_spec_mode;
+                *is_spec_auto.write() = true;
+            }
             let pending_diffs_snapshot = pending_diffs.read().clone();
 
             let (
                 mut pending_diffs_reset,
                 mut selected_diff_idx_reset,
+                mut diff_page_reset,
                 mut inline_diff_idx_reset,
                 mut review_box_expanded_reset,
                 mut center_view_mode_reset,
             ) = (
                 pending_diffs,
                 selected_diff_idx,
+                diff_page,
                 inline_diff_idx,
                 review_box_expanded,
                 center_view_mode,
             );
             pending_diffs_reset.write().clear();
             *selected_diff_idx_reset.write() = 0;
+            *diff_page_reset.write() = 0;
             *inline_diff_idx_reset.write() = None;
             *review_box_expanded_reset.write() = false;
             *center_view_mode_reset.write() = CenterViewMode::Editor;
@@ -466,6 +478,13 @@ fn app() -> impl IntoElement {
             let tx = agent_tx.clone();
             tokio::spawn(async move {
                 crate::session::set_active_project_root(Some(root_snapshot.clone()));
+                let auto_spec_banner = "🛡️ *Bascule automatique en Mode Spec (cadrage Security by Design activé).*\n\n";
+                if auto_escalated_spec {
+                    let _ = tx.send(AgentUiEvent::Chunk {
+                        ai_idx: ai_msg_idx,
+                        text: auto_spec_banner.to_string(),
+                    });
+                }
                 let tx_chunk = tx.clone();
                 let tx_diff = tx.clone();
                 let result = agent::run_agent_turn(
@@ -489,7 +508,14 @@ fn app() -> impl IntoElement {
                         let _ = tx_diff.send(AgentUiEvent::Diff(diff));
                     },
                 )
-                .await;
+                .await
+                .map(|(mut final_resp, new_diffs)| {
+                    if auto_escalated_spec && !final_resp.starts_with("🛡️ *Bascule automatique")
+                    {
+                        final_resp = format!("{}{}", auto_spec_banner, final_resp);
+                    }
+                    (final_resp, new_diffs)
+                });
 
                 let _ = tx.send(AgentUiEvent::Done {
                     ai_idx: ai_msg_idx,

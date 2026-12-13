@@ -162,7 +162,7 @@ pub fn build_system_prompt(
 DIRECTIVES DU MODE SPEC (AUTONOME, COMPLET ET ROBUSTE) :
 1. CADRAGE RAPIDE (SI AUCUNE QUESTION POSÉE) :
 - Statut actuel : {}.
-- Si des choix d'architecture/sécurité manquent ET qu'aucune question n'a encore été posée, appelle IMMÉDIATEMENT `ask_spec_questions` avec des questions claires au format : `{{ \"questions\": [{{ \"id\": \"q1\", \"question\": \"... ?\", \"options\": [\"(Recommandé) ...\", \"...\"] }}] }}` (1 à 3 questions courtes max, option sécurisée `(Recommandé)` en premier). Ne laisse JAMAIS le tableau vide.
+- Si les spécifications ne sont PAS encore validées, il est OBLIGATOIRE d'appeler IMMÉDIATEMENT `ask_spec_questions` avec des questions claires au format : `{{ \"questions\": [{{ \"id\": \"q1\", \"question\": \"... ?\", \"options\": [\"(Recommandé) ...\", \"...\"] }}] }}` (1 à 3 questions courtes max, option sécurisée `(Recommandé)` en premier). `write_file` / `edit_file` seront débloqués juste après la réponse de l'utilisateur. Ne laisse JAMAIS le tableau vide.
 2. PLANIFICATION PUIS IMPLÉMENTATION COMPLÈTE ET AUTONOME :
 - Planifie d'abord avec `update_tasks` (étapes concrètes) et maintiens le `status` à jour (`pending`/`in_progress`/`done`). Ne t'arrête JAMAIS tant qu'une tâche reste incomplète.
 - Implémente avec `write_file` ou `edit_file` :
@@ -352,11 +352,7 @@ pub async fn run_agent_turn(
         || lower_prompt.contains("plus de question")
         || lower_prompt.contains("pas de question")
         || lower_prompt.contains("sans question")
-        || lower_prompt.contains("nouveau projet")
-        || lower_prompt.contains("créer un")
-        || lower_prompt.contains("creer un")
-        || lower_prompt.contains("génère")
-        || lower_prompt.contains("genere")
+        || lower_prompt.contains("sans poser de question")
         || history
             .iter()
             .rev()

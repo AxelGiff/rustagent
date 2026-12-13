@@ -9,12 +9,43 @@ use crate::views::ui::{self, Tone};
 use freya::code_editor::CodeEditorData;
 use freya::prelude::*;
 
+/// Maximum number of diff rows rendered per page in the central diff viewer.
+const DIFF_PAGE_SIZE: usize = 100;
+/// Maximum displayed character count per line so single ultra-long lines never break layout.
+const MAX_DIFF_LINE_DISPLAY_CHARS: usize = 240;
+
+/// Safely truncates a line by Unicode character count for smooth UI layout.
+fn truncate_line_for_display(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", prefix)
+    } else {
+        prefix
+    }
+}
+
+/// Computes `(clamped_page, total_pages, start_idx, end_idx)` for paginated diff rendering.
+fn diff_page_bounds(
+    total_lines: usize,
+    requested_page: usize,
+    page_size: usize,
+) -> (usize, usize, usize, usize) {
+    let size = page_size.max(1);
+    let total_pages = total_lines.max(1).div_ceil(size);
+    let clamped_page = requested_page.min(total_pages - 1);
+    let start_idx = clamped_page * size;
+    let end_idx = (start_idx + size).min(total_lines);
+    (clamped_page, total_pages, start_idx, end_idx)
+}
+
 /// Shared reactive state bundle for reviewing, accepting, and rejecting file diffs
 /// and individual hunks from both the center diff viewer and the chat review box.
 #[derive(Clone, Copy)]
 pub struct DiffReviewState {
     pub pending_diffs: State<Vec<diff::PendingDiff>>,
     pub selected_diff_idx: State<usize>,
+    pub diff_page: State<usize>,
     pub inline_diff_idx: State<Option<usize>>,
     pub review_box_expanded: State<bool>,
     pub split_diff_view: State<bool>,
@@ -52,6 +83,7 @@ impl DiffReviewState {
             return;
         }
         *self.selected_diff_idx.write() = idx;
+        *self.diff_page.write() = 0;
         *self.center_view_mode.write() = CenterViewMode::Diff;
     }
 
@@ -145,6 +177,7 @@ impl DiffReviewState {
             .position(|d| d.status == DiffStatus::Pending);
         if let Some(next_idx) = next_pending {
             *self.selected_diff_idx.write() = next_idx;
+            *self.diff_page.write() = 0;
         } else {
             *self.center_view_mode.write() = CenterViewMode::Editor;
         }
@@ -298,17 +331,19 @@ fn render_diff_line(
     fg: Color,
     ln_col: Color,
 ) -> Element {
+    let display_text = truncate_line_for_display(text, MAX_DIFF_LINE_DISPLAY_CHARS);
     rect()
         .width(Size::fill())
+        .overflow(Overflow::Clip)
         .horizontal()
         .background(bg)
         .padding(Gaps::new(2., 8., 2., 8.))
         .child(
             rect()
-                .width(Size::px(38.))
-                .child(ui::mono(format!("{:>3} ", ln), 11.5, ln_col)),
+                .width(Size::px(44.))
+                .child(ui::mono(format!("{:>4} ", ln), 11.5, ln_col)),
         )
-        .child(ui::mono(format!("{} {}", prefix, text), 12., fg))
+        .child(ui::mono(format!("{} {}", prefix, display_text), 12., fg))
         .into_element()
 }
 
@@ -369,14 +404,19 @@ fn render_split_row(row: &diff::SplitDiffRow, colors: &ColorsSheet) -> Element {
         .map(|n| format!("{:>3} ", n))
         .unwrap_or_else(|| "    ".to_string());
 
+    let left_display = truncate_line_for_display(&row.left_text, MAX_DIFF_LINE_DISPLAY_CHARS);
+    let right_display = truncate_line_for_display(&row.right_text, MAX_DIFF_LINE_DISPLAY_CHARS);
+
     rect()
         .width(Size::fill())
+        .overflow(Overflow::Clip)
         .horizontal()
         .content(Content::Flex)
         .child(
             // Left pane: Old content
             rect()
                 .width(Size::flex(1.))
+                .overflow(Overflow::Clip)
                 .horizontal()
                 .background(left_bg)
                 .padding(Gaps::new(2., 8., 2., 8.))
@@ -388,11 +428,11 @@ fn render_split_row(row: &diff::SplitDiffRow, colors: &ColorsSheet) -> Element {
                 }))
                 .child(
                     rect()
-                        .width(Size::px(36.))
+                        .width(Size::px(42.))
                         .child(ui::mono(left_ln_str, 11., left_ln_col)),
                 )
                 .child(ui::mono(
-                    format!("{} {}", left_prefix, row.left_text),
+                    format!("{} {}", left_prefix, left_display),
                     11.5,
                     left_fg,
                 )),
@@ -401,16 +441,17 @@ fn render_split_row(row: &diff::SplitDiffRow, colors: &ColorsSheet) -> Element {
             // Right pane: New content
             rect()
                 .width(Size::flex(1.))
+                .overflow(Overflow::Clip)
                 .horizontal()
                 .background(right_bg)
                 .padding(Gaps::new(2., 8., 2., 8.))
                 .child(
                     rect()
-                        .width(Size::px(36.))
+                        .width(Size::px(42.))
                         .child(ui::mono(right_ln_str, 11., right_ln_col)),
                 )
                 .child(ui::mono(
-                    format!("{} {}", right_prefix, row.right_text),
+                    format!("{} {}", right_prefix, right_display),
                     11.5,
                     right_fg,
                 )),
@@ -478,11 +519,12 @@ fn render_hunk_header(
         .into_element()
 }
 
-/// Builds unified diff rows with interactive Hunk headers when `enable_hunk_actions` is true.
+/// Builds unified diff rows with interactive Hunk headers for the requested line slice.
 #[allow(clippy::too_many_arguments)]
 fn build_unified_diff_elements(
     diff_lines: &[diff::DiffLine],
-    max_rows: Option<usize>,
+    page_range: Option<std::ops::Range<usize>>,
+    inline_cap: Option<usize>,
     diff_idx: usize,
     diff_path: &str,
     is_pending: bool,
@@ -493,7 +535,11 @@ fn build_unified_diff_elements(
     let mut elements = Vec::new();
     let mut old_ln = 1usize;
     let mut new_ln = 1usize;
-    let limit = max_rows.unwrap_or(usize::MAX);
+    let total = diff_lines.len();
+    let (start_idx, end_idx) = match page_range {
+        Some(r) => (r.start.min(total), r.end.min(total)),
+        None => (0, inline_cap.unwrap_or(total).min(total)),
+    };
 
     let hunks = if enable_hunk_headers {
         diff::extract_hunks(diff_lines)
@@ -503,24 +549,38 @@ fn build_unified_diff_elements(
     let total_hunks = hunks.len();
 
     for (idx, d_line) in diff_lines.iter().enumerate() {
-        if idx >= limit {
-            let remaining = diff_lines.len().saturating_sub(limit);
-            elements.push(
-                rect()
-                    .width(Size::fill())
-                    .padding(Gaps::new(4., 10., 4., 10.))
-                    .background(colors.surface_primary)
-                    .child(ui::mono(
-                        format!(
-                            "... +{} ligne(s) — cliquez sur « 🔍 Grand écran » pour tout voir",
-                            remaining
-                        ),
-                        11.,
-                        colors.text_secondary,
-                    ))
-                    .into_element(),
-            );
+        if idx >= end_idx {
+            if inline_cap.is_some() && end_idx < total {
+                let remaining = total.saturating_sub(end_idx);
+                elements.push(
+                    rect()
+                        .width(Size::fill())
+                        .padding(Gaps::new(4., 10., 4., 10.))
+                        .background(colors.surface_primary)
+                        .child(ui::mono(
+                            format!(
+                                "... +{} ligne(s) — cliquez sur « 🔍 Grand écran » pour tout voir",
+                                remaining
+                            ),
+                            11.,
+                            colors.text_secondary,
+                        ))
+                        .into_element(),
+                );
+            }
             break;
+        }
+
+        if idx < start_idx {
+            match d_line {
+                diff::DiffLine::Deleted(_) => old_ln += 1,
+                diff::DiffLine::Added(_) => new_ln += 1,
+                diff::DiffLine::Unchanged(_) => {
+                    old_ln += 1;
+                    new_ln += 1;
+                }
+            }
+            continue;
         }
 
         if enable_hunk_headers && let Some(hunk) = hunks.iter().find(|h| h.line_range.start == idx)
@@ -580,19 +640,27 @@ fn build_unified_diff_elements(
     elements
 }
 
-/// Builds Side-by-Side (Split) diff elements interleaved with interactive Hunk headers.
-fn build_split_diff_elements(
+enum SplitDisplayItem<'a> {
+    HunkHeader(&'a diff::DiffHunk),
+    Row(diff::SplitDiffRow),
+}
+
+/// Builds paginated Side-by-Side (Split) diff elements interleaved with interactive Hunk headers.
+/// Returns `(rendered_elements, clamped_page, total_pages, start_idx, end_idx, total_items)`.
+#[allow(clippy::too_many_arguments)]
+fn build_split_diff_elements_paginated(
     diff_lines: &[diff::DiffLine],
+    requested_page: usize,
     diff_idx: usize,
     diff_path: &str,
     is_pending: bool,
     diff_review: DiffReviewState,
     colors: &ColorsSheet,
-) -> Vec<Element> {
-    let mut elements = Vec::new();
+) -> (Vec<Element>, usize, usize, usize, usize, usize) {
     let hunks = diff::extract_hunks(diff_lines);
     let total_hunks = hunks.len();
 
+    let mut items: Vec<SplitDisplayItem<'_>> = Vec::new();
     let mut cursor = 0usize;
     let mut old_ln = 1usize;
     let mut new_ln = 1usize;
@@ -607,27 +675,19 @@ fn build_split_diff_elements(
             );
             old_ln = next_old;
             new_ln = next_new;
-            for r in &ctx_rows {
-                elements.push(render_split_row(r, colors));
+            for r in ctx_rows {
+                items.push(SplitDisplayItem::Row(r));
             }
         }
 
-        elements.push(render_hunk_header(
-            hunk,
-            total_hunks,
-            diff_idx,
-            diff_path,
-            is_pending,
-            diff_review,
-            colors,
-        ));
+        items.push(SplitDisplayItem::HunkHeader(hunk));
 
         let (hunk_rows, next_old, next_new) =
             diff::build_split_rows_for_slice(diff_lines, hunk.line_range.clone(), old_ln, new_ln);
         old_ln = next_old;
         new_ln = next_new;
-        for r in &hunk_rows {
-            elements.push(render_split_row(r, colors));
+        for r in hunk_rows {
+            items.push(SplitDisplayItem::Row(r));
         }
 
         cursor = hunk.line_range.end;
@@ -636,12 +696,32 @@ fn build_split_diff_elements(
     if cursor < diff_lines.len() {
         let (tail_rows, _, _) =
             diff::build_split_rows_for_slice(diff_lines, cursor..diff_lines.len(), old_ln, new_ln);
-        for r in &tail_rows {
-            elements.push(render_split_row(r, colors));
+        for r in tail_rows {
+            items.push(SplitDisplayItem::Row(r));
         }
     }
 
-    elements
+    let total_items = items.len();
+    let (page, total_pages, start_idx, end_idx) =
+        diff_page_bounds(total_items, requested_page, DIFF_PAGE_SIZE);
+
+    let elements = items[start_idx..end_idx]
+        .iter()
+        .map(|item| match item {
+            SplitDisplayItem::HunkHeader(hunk) => render_hunk_header(
+                hunk,
+                total_hunks,
+                diff_idx,
+                diff_path,
+                is_pending,
+                diff_review,
+                colors,
+            ),
+            SplitDisplayItem::Row(r) => render_split_row(r, colors),
+        })
+        .collect();
+
+    (elements, page, total_pages, start_idx, end_idx, total_items)
 }
 
 /// Renders the status badge (`✅ Accepté` or `❌ Rejeté`, or empty when `Pending`).
@@ -696,6 +776,7 @@ pub fn diff_viewer_panel(diff_review: DiffReviewState, colors: ColorsSheet) -> i
             DiffStatus::Rejected => "❌ ",
         };
         let mut sel = diff_review.selected_diff_idx;
+        let mut page_reset = diff_review.diff_page;
         ui::menu_item(
             format!(
                 "{}. {}{} (+{} -{})",
@@ -709,6 +790,7 @@ pub fn diff_viewer_panel(diff_review: DiffReviewState, colors: ColorsSheet) -> i
             &c_menu,
             move |_| {
                 *sel.write() = idx;
+                *page_reset.write() = 0;
             },
         )
     });
@@ -724,9 +806,11 @@ pub fn diff_viewer_panel(diff_review: DiffReviewState, colors: ColorsSheet) -> i
         &colors,
     );
 
-    let line_elements = if is_split {
-        build_split_diff_elements(
+    let requested_page = *diff_review.diff_page.read();
+    let (line_elements, current_page, total_pages, start_idx, end_idx, total_items) = if is_split {
+        build_split_diff_elements_paginated(
             &diff.diff_lines,
+            requested_page,
             active_idx,
             &diff_path,
             is_pending,
@@ -734,8 +818,11 @@ pub fn diff_viewer_panel(diff_review: DiffReviewState, colors: ColorsSheet) -> i
             &colors,
         )
     } else {
-        build_unified_diff_elements(
+        let total = diff.diff_lines.len();
+        let (page, pages, start, end) = diff_page_bounds(total, requested_page, DIFF_PAGE_SIZE);
+        let elems = build_unified_diff_elements(
             &diff.diff_lines,
+            Some(start..end),
             None,
             active_idx,
             &diff_path,
@@ -743,14 +830,17 @@ pub fn diff_viewer_panel(diff_review: DiffReviewState, colors: ColorsSheet) -> i
             true,
             diff_review,
             &colors,
-        )
+        );
+        (elems, page, pages, start, end, total)
     };
     let mut center_mode_back = diff_review.center_view_mode;
     let vscode_diff_path = diff_path.clone();
     let vscode_new_content = diff.new_content.clone();
+    let short_diff_path = truncate_line_for_display(&diff_path, 60);
 
     rect()
         .expanded()
+        .overflow(Overflow::Clip)
         .content(Content::Flex)
         .background(colors.background)
         .child(
@@ -758,8 +848,9 @@ pub fn diff_viewer_panel(diff_review: DiffReviewState, colors: ColorsSheet) -> i
                 .child(
                     ui::row(8.)
                         .width(Size::flex(1.))
+                        .overflow(Overflow::Clip)
                         .child(file_select)
-                        .child(ui::tag(diff_path, Tone::Subtle, &colors))
+                        .child(ui::tag(short_diff_path, Tone::Subtle, &colors))
                         .child(ui::diff_stats(added_lines, deleted_lines, &colors))
                         .child(render_status_tag(diff_status, &colors)),
                 )
@@ -850,10 +941,91 @@ pub fn diff_viewer_panel(diff_review: DiffReviewState, colors: ColorsSheet) -> i
             rect()
                 .width(Size::fill())
                 .height(Size::flex(1.))
+                .overflow(Overflow::Clip)
                 .padding(8.)
                 .background(colors.surface_secondary)
                 .child(ScrollView::new().child(rect().width(Size::fill()).children(line_elements))),
         )
+        .maybe_child((total_pages > 1).then(|| {
+            let mut p_first = diff_review.diff_page;
+            let mut p_prev = diff_review.diff_page;
+            let mut p_next = diff_review.diff_page;
+            let mut p_last = diff_review.diff_page;
+            let has_prev = current_page > 0;
+            let has_next = current_page + 1 < total_pages;
+            let range_start = if total_items == 0 { 0 } else { start_idx + 1 };
+
+            ui::panel_header(&colors, 36.)
+                .child(ui::mono(
+                    format!(
+                        "Lignes {}-{} / {} · Page {}/{}",
+                        range_start,
+                        end_idx,
+                        total_items,
+                        current_page + 1,
+                        total_pages
+                    ),
+                    11.5,
+                    colors.text_secondary,
+                ))
+                .child(ui::spacer())
+                .child(ui::btn_sm(
+                    "« Début",
+                    if has_prev {
+                        Tone::Neutral
+                    } else {
+                        Tone::Subtle
+                    },
+                    &colors,
+                    move |_| {
+                        if has_prev {
+                            *p_first.write() = 0;
+                        }
+                    },
+                ))
+                .child(ui::btn_sm(
+                    "◀ Précédent",
+                    if has_prev {
+                        Tone::Neutral
+                    } else {
+                        Tone::Subtle
+                    },
+                    &colors,
+                    move |_| {
+                        if has_prev {
+                            *p_prev.write() = current_page.saturating_sub(1);
+                        }
+                    },
+                ))
+                .child(ui::btn_sm(
+                    "Suivant ▶",
+                    if has_next {
+                        Tone::Primary
+                    } else {
+                        Tone::Subtle
+                    },
+                    &colors,
+                    move |_| {
+                        if has_next {
+                            *p_next.write() = current_page + 1;
+                        }
+                    },
+                ))
+                .child(ui::btn_sm(
+                    "Fin »",
+                    if has_next {
+                        Tone::Neutral
+                    } else {
+                        Tone::Subtle
+                    },
+                    &colors,
+                    move |_| {
+                        if has_next {
+                            *p_last.write() = total_pages.saturating_sub(1);
+                        }
+                    },
+                ))
+        }))
         .into_element()
 }
 
@@ -911,6 +1083,7 @@ pub fn changed_files_review_box(diff_review: DiffReviewState, colors: ColorsShee
                 let inline_diff_rows = if is_expanded {
                     build_unified_diff_elements(
                         &item.diff_lines,
+                        None,
                         Some(80),
                         idx,
                         &item.path,
@@ -1048,4 +1221,26 @@ pub fn changed_files_review_box(diff_review: DiffReviewState, colors: ColorsShee
         }))
         .children(file_cards)
         .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_line_for_display_handles_ascii_and_utf8() {
+        assert_eq!(truncate_line_for_display("abc", 10), "abc");
+        assert_eq!(truncate_line_for_display("éàçù", 4), "éàçù");
+        assert_eq!(truncate_line_for_display("éàçùï", 3), "éàç…");
+    }
+
+    #[test]
+    fn diff_page_bounds_handles_empty_small_and_large_diffs() {
+        assert_eq!(diff_page_bounds(0, 0, 100), (0, 1, 0, 0));
+        assert_eq!(diff_page_bounds(0, 5, 100), (0, 1, 0, 0));
+        assert_eq!(diff_page_bounds(45, 0, 100), (0, 1, 0, 45));
+        assert_eq!(diff_page_bounds(250, 0, 100), (0, 3, 0, 100));
+        assert_eq!(diff_page_bounds(250, 1, 100), (1, 3, 100, 200));
+        assert_eq!(diff_page_bounds(250, 99, 100), (2, 3, 200, 250));
+    }
 }
