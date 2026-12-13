@@ -64,7 +64,9 @@ jobs:
   # ------------------------------------------------------------------
   linux:
     name: Linux (DEB)
-    runs-on: ubuntu-latest
+    # Pin Ubuntu 24.04 LTS (glibc 2.39 + t64 packages) so the .deb installs
+    # cleanly on Debian 13 (glibc 2.41) and Ubuntu 24.04+.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
